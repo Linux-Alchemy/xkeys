@@ -1,5 +1,6 @@
 #include "ipc/endpoint.h"
 #include "ipc/protocol.h"
+#include "linux/event_io.h"
 #include "session.h"
 
 #include <QCommandLineParser>
@@ -14,6 +15,7 @@
 #include <QTimer>
 #include <QUuid>
 
+#include <algorithm>
 #include <cstdio>
 
 namespace
@@ -201,7 +203,8 @@ int main(int argc, char **argv)
     QTextStream diagnostic(stderr);
 
     QCommandLineParser parser;
-    parser.setApplicationDescription(QStringLiteral("Synthetic xkeys demo service"));
+    parser.setApplicationDescription(
+        QStringLiteral("xkeys demo service and explicit pad observation"));
     parser.addHelpOption();
     const QCommandLineOption demo(QStringLiteral("demo"),
                                   QStringLiteral("Run the synthetic demo."));
@@ -212,8 +215,41 @@ int main(int argc, char **argv)
     const QCommandLineOption profilesDir(QStringLiteral("profiles-dir"),
                                          QStringLiteral("Use an absolute demo profiles directory."),
                                          QStringLiteral("path"));
-    parser.addOptions({demo, stop, socket, profilesDir});
+    const QCommandLineOption capturePad(
+        QStringLiteral("capture-pad"),
+        QStringLiteral("Observe one physical Tartarus control; no output injection."));
+    const QCommandLineOption label(
+        QStringLiteral("label"),
+        QStringLiteral(
+            "Physical control being observed (1-64 letters, digits, underscores or hyphens)."),
+        QStringLiteral("name"));
+    const QCommandLineOption seconds(QStringLiteral("seconds"),
+                                     QStringLiteral("Capture duration, 2-15 seconds (default 8)."),
+                                     QStringLiteral("seconds"), QStringLiteral("8"));
+    parser.addOptions({demo, stop, socket, profilesDir, capturePad, label, seconds});
     parser.process(app);
+
+    if (parser.isSet(capturePad)) {
+        const auto name = parser.value(label);
+        bool durationValid = false;
+        const int duration = parser.value(seconds).toInt(&durationValid);
+        const bool validLabel =
+            !name.isEmpty() && name.size() <= 64 && std::ranges::all_of(name, [](QChar ch) {
+                return (ch >= u'a' && ch <= u'z') || (ch >= u'A' && ch <= u'Z') ||
+                       (ch >= u'0' && ch <= u'9') || ch == u'-' || ch == u'_';
+            });
+        if (parser.isSet(demo) || parser.isSet(stop) || parser.isSet(socket) ||
+            parser.isSet(profilesDir) || !parser.positionalArguments().isEmpty() || !validLabel ||
+            !durationValid || duration < 2 || duration > 15) {
+            diagnostic << "Use only --capture-pad --label NAME [--seconds 2..15]." << Qt::endl;
+            return 2;
+        }
+        return xkeys::pad::capture(name, duration * 1000);
+    }
+    if (parser.isSet(label) || parser.isSet(seconds)) {
+        diagnostic << "--label and --seconds require --capture-pad." << Qt::endl;
+        return 2;
+    }
 
     if (!parser.isSet(demo) || !parser.positionalArguments().isEmpty()) {
         diagnostic << "xkeysd requires --demo. Use --help for usage." << Qt::endl;

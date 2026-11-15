@@ -1,7 +1,9 @@
 # Recording checkpoint
 
 The current editor supports real keyboard recording on both layers and simulated pad
-output. The physical Tartarus is not acquired or remapped by this build.
+output. The editor does not acquire or remap the physical Tartarus. The separate
+[supervised pad trial](pad-trial.md) provides explicit, bounded raw capture for
+establishing the physical control map.
 
 ## Phase 3 metadata preflight
 
@@ -18,14 +20,15 @@ The report enumerates only Tartarus V2 USB input metadata. It never opens an
 event descriptor, grabs a device, stops input-remapper or generates output.
 `identityVerified: true` means exactly one complete, accessible three-interface
 group matches the observed USB roles and capability requirements. `captureReady`
-is always false: physical acquisition and the button-source matrix remain pending.
+is always false: metadata preflight does not acquire the pad. The separate trial
+command handles physical acquisition; the observed button-source matrix is pending.
 Exit 1 means absent, incomplete, inaccessible or ambiguous hardware; exit 2 means
 invalid command-line arguments. A sandbox may expose sysfs but hide `/dev/input`;
 run the report in the desktop session for host access checks. Treat the output as
 local diagnostic evidence because it includes machine USB paths.
 
-[ADR 0006](decisions/0006-tartarus-access.md) proposes physical Test access. After
-approval, record each numbered key, thumb control, D-pad cardinal and diagonal,
+[ADR 0006](decisions/0006-tartarus-access.md) records the approved physical Test access
+policy. During the supervised trial, record each numbered key, thumb control, D-pad cardinal and diagonal,
 wheel click and both wheel directions with OpenRazer running. Record source
 interface, event code, press/release pairing and normal/high-resolution wheel
 relationships. Repeat after reconnect. Do not infer mappings from metadata success.

@@ -28,6 +28,8 @@ struct InterfaceDescriptor {
     qint64 ctimeNanoseconds = 0;
     bool complete = false;
     bool readable = false;
+
+    bool operator==(const InterfaceDescriptor &) const = default;
 };
 
 using DeviceInventory = QList<InterfaceDescriptor>;

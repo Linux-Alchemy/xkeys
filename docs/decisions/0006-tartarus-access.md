@@ -1,6 +1,6 @@
 # ADR 0006 — Session-user Tartarus access for physical Test mode
 
-- **Status:** Proposed; approval required before opening physical event descriptors
+- **Status:** Accepted for Phase 3; physical acceptance pending
 - **Date:** 2026-11-15
 - **Extends:** [ADR 0004](0004-device-access.md), the accepted keyboard-recording policy
 
@@ -17,7 +17,10 @@ openrazer, with an existing read/write ACL for the desktop user and the uaccess
 tag. OpenRazer is running. This evidence applies to the current machine; access
 must be rechecked after reconnect and on other installations.
 
-## Proposed decision
+## Decision
+
+The maintainer approved this access model on 2026-11-15 and requested capture
+implementation and preparation of the button-by-button trial.
 
 Run the physical Test service as the logged-in desktop user, using existing access
 only. Keep the GUI unprivileged. Open verified event devices read-only and
@@ -38,6 +41,14 @@ Require a service-user-owned directory with mode 0700 and an owner-only socket
 require the service's effective UID. Same-user processes are inside this trust
 boundary. Retain bounded, versioned messages, exclusive Test ownership and
 connection limits. The demo socket cannot issue hardware commands.
+
+Before integrating graphical Test mode, `xkeysd --capture-pad --label LABEL`
+provides the bounded foreground observation needed to establish physical mappings.
+It has no socket or remote commands: it emits raw JSON events to its invoking
+user's standard output and exits after one sample. It uses the same device policy,
+retains grabs briefly to drain held controls at exit, and has an independent
+process watchdog. This diagnostic is not the persistent Test service; it does not
+claim the Test-client-disconnect or reconnect behaviour described below.
 
 Before acquiring input, rediscover the entire USB group and verify each opened
 descriptor against fresh node identity, USB-interface role and kernel capabilities.

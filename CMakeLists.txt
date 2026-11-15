@@ -70,6 +70,16 @@ add_library(xkeys_tartarus_device STATIC src/linux/tartarus_device.cpp)
 target_include_directories(xkeys_tartarus_device PUBLIC "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(xkeys_tartarus_device PUBLIC Qt6::Core PRIVATE PkgConfig::LIBUDEV)
 
+add_library(xkeys_pad_capture STATIC src/linux/event_io.cpp src/linux/pad_observation.cpp)
+target_link_libraries(xkeys_pad_capture PUBLIC xkeys_tartarus_device PRIVATE PkgConfig::LIBEVDEV)
+target_link_libraries(xkeysd PRIVATE xkeys_pad_capture)
+
+add_executable(xkeys_pad_capture_test tests/service/pad_capture_test.cpp)
+target_link_libraries(xkeys_pad_capture_test PRIVATE xkeys_pad_capture Qt6::Test)
+add_dependencies(xkeys_pad_capture_test xkeysd)
+add_test(NAME pad_capture COMMAND xkeys_pad_capture_test)
+set_tests_properties(pad_capture PROPERTIES LABELS "session;device-identity" TIMEOUT 30)
+
 add_executable(xkeys-device-report tools/xkeys-device-report.cpp)
 target_link_libraries(xkeys-device-report PRIVATE xkeys_tartarus_device)
 
