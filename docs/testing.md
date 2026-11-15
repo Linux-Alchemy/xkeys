@@ -3,6 +3,33 @@
 The current editor supports real keyboard recording on both layers and simulated pad
 output. The physical Tartarus is not acquired or remapped by this build.
 
+## Phase 3 metadata preflight
+
+Build and run the metadata-only tool from a normal desktop terminal:
+
+```sh
+cmake --preset dev
+cmake --build --preset dev --target xkeys-device-report xkeys_device_identity_test
+ctest --test-dir build/dev -L device-identity --output-on-failure --no-tests=error
+build/dev/bin/xkeys-device-report
+```
+
+The report enumerates only Tartarus V2 USB input metadata. It never opens an
+event descriptor, grabs a device, stops input-remapper or generates output.
+`identityVerified: true` means exactly one complete, accessible three-interface
+group matches the observed USB roles and capability requirements. `captureReady`
+is always false: physical acquisition and the button-source matrix remain pending.
+Exit 1 means absent, incomplete, inaccessible or ambiguous hardware; exit 2 means
+invalid command-line arguments. A sandbox may expose sysfs but hide `/dev/input`;
+run the report in the desktop session for host access checks. Treat the output as
+local diagnostic evidence because it includes machine USB paths.
+
+[ADR 0006](decisions/0006-tartarus-access.md) proposes physical Test access. After
+approval, record each numbered key, thumb control, D-pad cardinal and diagonal,
+wheel click and both wheel directions with OpenRazer running. Record source
+interface, event code, press/release pairing and normal/high-resolution wheel
+relationships. Repeat after reconnect. Do not infer mappings from metadata success.
+
 ## Start the recording-enabled editor
 
 From the checkout:

@@ -4,9 +4,11 @@ find_program(CLANG_TIDY NAMES clang-tidy REQUIRED)
 # Refresh check inputs when files are added under the project source directories.
 file(GLOB_RECURSE cpp_sources CONFIGURE_DEPENDS
     "${PROJECT_SOURCE_DIR}/src/*.cpp"
+    "${PROJECT_SOURCE_DIR}/tools/*.cpp"
     "${PROJECT_SOURCE_DIR}/tests/*.cpp")
 file(GLOB_RECURSE cpp_headers CONFIGURE_DEPENDS
     "${PROJECT_SOURCE_DIR}/src/*.h"
+    "${PROJECT_SOURCE_DIR}/tools/*.h"
     "${PROJECT_SOURCE_DIR}/tests/*.h")
 file(GLOB_RECURSE qml_sources CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/qml/*.qml")
 

@@ -66,6 +66,18 @@ add_library(xkeys_keyboard_capture STATIC src/linux/keyboard_capture.cpp)
 target_link_libraries(xkeys_keyboard_capture PUBLIC xkeys_keyboard_inventory
     PRIVATE PkgConfig::LIBEVDEV PkgConfig::LIBUDEV)
 
+add_library(xkeys_tartarus_device STATIC src/linux/tartarus_device.cpp)
+target_include_directories(xkeys_tartarus_device PUBLIC "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(xkeys_tartarus_device PUBLIC Qt6::Core PRIVATE PkgConfig::LIBUDEV)
+
+add_executable(xkeys-device-report tools/xkeys-device-report.cpp)
+target_link_libraries(xkeys-device-report PRIVATE xkeys_tartarus_device)
+
+add_executable(xkeys_device_identity_test tests/integration/device_identity_test.cpp)
+target_link_libraries(xkeys_device_identity_test PRIVATE xkeys_tartarus_device Qt6::Test)
+add_test(NAME device_identity COMMAND xkeys_device_identity_test)
+set_tests_properties(device_identity PROPERTIES LABELS device-identity TIMEOUT 30)
+
 add_executable(xkeys-record src/service/capture_main.cpp)
 target_link_libraries(xkeys-record PRIVATE xkeys_keyboard_capture)
 
