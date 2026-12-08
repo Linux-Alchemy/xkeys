@@ -391,8 +391,8 @@ void ServiceDemoTest::rejectsMalformedRequests()
         QCOMPARE(reply.value(QStringLiteral("ok")), QJsonValue(false));
         QVERIFY(!error(reply).isEmpty());
     };
-    checkRejected(QStringLiteral("version"), 1);
-    checkRejected(QStringLiteral("version"), QStringLiteral("2"));
+    checkRejected(QStringLiteral("version"), 2);
+    checkRejected(QStringLiteral("version"), QStringLiteral("3"));
     checkRejected(QStringLiteral("op"), QStringLiteral("resolve"));
     checkRejected(QStringLiteral("op"), false);
     checkRejected(QStringLiteral("control"), true);
@@ -418,7 +418,7 @@ void ServiceDemoTest::rejectsMalformedReplies()
     extra.insert(QStringLiteral("error"), QStringLiteral("Unexpected."));
     QVERIFY(!parseReply(extra, reset, message, payload));
     auto wrongVersion = successReply(reset.id);
-    wrongVersion.insert(QStringLiteral("version"), 1);
+    wrongVersion.insert(QStringLiteral("version"), 2);
     QVERIFY(!parseReply(wrongVersion, reset, message, payload));
     auto wrongData = successReply(reset.id);
     wrongData.insert(QStringLiteral("data"), QJsonArray{});
@@ -451,7 +451,7 @@ void ServiceDemoTest::abortsInvalidFrames_data()
     QTest::addColumn<QByteArray>("input");
     QTest::newRow("invalid JSON") << QByteArray("{\n");
     QTest::newRow("invalid ID") << QByteArray(
-        "{\"id\":3,\"version\":2,\"op\":\"stop\",\"args\":{}}\n");
+        "{\"id\":3,\"version\":3,\"op\":\"stop\",\"args\":{}}\n");
     QTest::newRow("oversize without newline") << QByteArray(maxFrameBytes + 1, ' ');
     QTest::newRow("idle partial frame") << QByteArray("{");
 }
@@ -525,12 +525,20 @@ void ServiceDemoTest::releasesLeaseAndHeldOutputsOnDisconnect()
         released->output,
         (OutputBatch{{18, KeyTransition::Up}, {56, KeyTransition::Up}, {29, KeyTransition::Up}}));
     QVERIFY(state(request(second, Operation::Edit, profileId(alpha))));
-    second.abort();
+    const auto deactivated = state(request(second, Operation::Deactivate));
+    QVERIFY(deactivated);
+    QCOMPARE(deactivated->mode, Mode::Inactive);
 
+    // Returning to Inactive releases exclusive ownership even while the prior peer stays connected.
     QLocalSocket third;
     QVERIFY(greet(third, m_path));
+    QVERIFY(state(request(third, Operation::Edit, profileId(alpha))));
+    third.abort();
+
+    QLocalSocket fourth;
+    QVERIFY(greet(fourth, m_path));
     std::optional<Snapshot> noOwner;
-    QTRY_VERIFY_WITH_TIMEOUT((noOwner = state(request(third, Operation::Hello))) &&
+    QTRY_VERIFY_WITH_TIMEOUT((noOwner = state(request(fourth, Operation::Hello))) &&
                                  noOwner->mode == Mode::Inactive,
                              timeoutMs);
 }

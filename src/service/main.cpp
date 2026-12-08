@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <string_view>
 
 namespace
 {
@@ -194,10 +195,59 @@ QString requestStop(const QString &path)
     return {};
 }
 
+bool validCaptureLabel(const QString &name)
+{
+    return !name.isEmpty() && name.size() <= 64 && name.front() != u'-' &&
+           std::ranges::all_of(name, [](QChar ch) {
+               return (ch >= u'a' && ch <= u'z') || (ch >= u'A' && ch <= u'Z') ||
+                      (ch >= u'0' && ch <= u'9') || ch == u'-' || ch == u'_';
+           });
+}
+
+int runCaptureMode(int argc, char **argv)
+{
+    QTextStream diagnostic(stderr);
+    QStringList args;
+    args.reserve(argc);
+    for (int index = 0; index < argc; ++index) {
+        args.append(QString::fromLocal8Bit(argv[index]));
+    }
+    QCommandLineParser parser;
+    const QCommandLineOption capturePad(QStringLiteral("capture-pad"));
+    const QCommandLineOption captureWorker(QStringLiteral("capture-pad-worker"));
+    const QCommandLineOption label(QStringLiteral("label"), {}, QStringLiteral("name"));
+    const QCommandLineOption seconds(QStringLiteral("seconds"), {}, QStringLiteral("seconds"),
+                                     QStringLiteral("8"));
+    parser.addOptions({capturePad, captureWorker, label, seconds});
+    if (!parser.parse(args) || !parser.positionalArguments().isEmpty() ||
+        (parser.isSet(capturePad) == parser.isSet(captureWorker))) {
+        diagnostic << "Use only --capture-pad --label NAME [--seconds 2..15]." << Qt::endl;
+        return 2;
+    }
+    const auto name = parser.value(label);
+    bool durationValid = false;
+    const int duration = parser.value(seconds).toInt(&durationValid);
+    if (!validCaptureLabel(name) || !durationValid || duration < 2 || duration > 15) {
+        diagnostic << "Use only --capture-pad --label NAME [--seconds 2..15]." << Qt::endl;
+        return 2;
+    }
+    return parser.isSet(captureWorker) ? xkeys::pad::runWorker(name, duration * 1000)
+                                       : xkeys::pad::capture(name, duration * 1000);
+}
+
 } // namespace
 
 int main(int argc, char **argv)
 {
+    const auto hasArg = [argc, argv](std::string_view flag) {
+        return std::any_of(argv + 1, argv + argc,
+                           [flag](const char *value) { return flag == value; });
+    };
+    const bool wantsHelp = hasArg("--help") || hasArg("-h") || hasArg("--help-all");
+    if (!wantsHelp && (hasArg("--capture-pad") || hasArg("--capture-pad-worker"))) {
+        return runCaptureMode(argc, argv);
+    }
+
     QCoreApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("xkeysd"));
     QTextStream diagnostic(stderr);
@@ -229,23 +279,6 @@ int main(int argc, char **argv)
     parser.addOptions({demo, stop, socket, profilesDir, capturePad, label, seconds});
     parser.process(app);
 
-    if (parser.isSet(capturePad)) {
-        const auto name = parser.value(label);
-        bool durationValid = false;
-        const int duration = parser.value(seconds).toInt(&durationValid);
-        const bool validLabel =
-            !name.isEmpty() && name.size() <= 64 && std::ranges::all_of(name, [](QChar ch) {
-                return (ch >= u'a' && ch <= u'z') || (ch >= u'A' && ch <= u'Z') ||
-                       (ch >= u'0' && ch <= u'9') || ch == u'-' || ch == u'_';
-            });
-        if (parser.isSet(demo) || parser.isSet(stop) || parser.isSet(socket) ||
-            parser.isSet(profilesDir) || !parser.positionalArguments().isEmpty() || !validLabel ||
-            !durationValid || duration < 2 || duration > 15) {
-            diagnostic << "Use only --capture-pad --label NAME [--seconds 2..15]." << Qt::endl;
-            return 2;
-        }
-        return xkeys::pad::capture(name, duration * 1000);
-    }
     if (parser.isSet(label) || parser.isSet(seconds)) {
         diagnostic << "--label and --seconds require --capture-pad." << Qt::endl;
         return 2;

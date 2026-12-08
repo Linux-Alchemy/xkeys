@@ -38,6 +38,8 @@ class Io
 int observe(const TartarusDescriptor &device, const QString &label, int durationMs, Io &io);
 // Explicit hardware entry point; never called by demo mode or default tests.
 int capture(const QString &label, int durationMs);
+// Supervised worker entry point executed in a fresh child process.
+int runWorker(const QString &label, int durationMs);
 // The supervisor owns no devices; tests exercise this with synthetic workers.
 int supervise(const std::function<int()> &operation, int timeoutMs);
 

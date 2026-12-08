@@ -43,7 +43,7 @@ QJsonObject DemoSession::handle(const QLocalSocket &peer, const Request &request
         }
         const auto reply = mutate(request);
         if (reply.value(QStringLiteral("ok")).toBool()) {
-            m_owner = &peer;
+            m_owner = m_state.mode == Mode::Inactive ? nullptr : &peer;
         }
         return reply;
     }

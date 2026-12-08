@@ -66,6 +66,10 @@ regular keyboard, wait for **READY**, then press and release only the named cont
 once. Each sample lasts eight seconds. Release well before the deadline. For wheel
 direction samples, scroll exactly **three slow detents** and stop. Capture retains
 normal and high-resolution wheel reports separately; it does not infer detents.
+Terminal input queued during a sample is discarded when capture ends, so it cannot
+quit or start the next sample. Enter prompt commands only after the prompt appears.
+If a pad press prints a character in the terminal during **READY**, report it:
+discarding queued input protects the guide, but does not prove pad suppression.
 
 The sequence covers keys 01–19, the small upper thumb button, lower thumb paddle,
 four D-pad directions, four diagonals, wheel click and both scroll directions.

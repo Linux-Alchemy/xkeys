@@ -1,6 +1,6 @@
 #include "profile_store.h"
 
-#include "remapper.h"
+#include "device_spec.h"
 
 #include <QDir>
 #include <QDirListing>
@@ -21,7 +21,7 @@ namespace xkeys
 
 namespace
 {
-constexpr int profileVersion = 1;
+constexpr int profileVersion = 2;
 constexpr qsizetype maxTextLength = 80;
 constexpr qsizetype maxChordLength = 16;
 constexpr qsizetype maxProfiles = 128;
@@ -137,14 +137,17 @@ Result<void> lockStore(QLockFile &lock)
 }
 } // namespace
 
-Profile makeBlankProfile(const ProfileId &id, const QString &name)
+Profile makeBlankProfile(const ProfileId &id, const QString &name, const DeviceId &device)
 {
     Profile profile;
+    profile.device = device;
     profile.id = id;
     profile.name = name;
-    for (auto &layer : profile.layers) {
-        for (const auto &control : demoControls()) {
-            layer.insert(control.id, Binding{});
+    if (const auto *spec = findDeviceSpec(device)) {
+        for (auto &layer : profile.layers) {
+            for (const auto &control : spec->controls) {
+                layer.insert(control.id, Binding{});
+            }
         }
     }
     return profile;
@@ -152,6 +155,11 @@ Profile makeBlankProfile(const ProfileId &id, const QString &name)
 
 Result<void> validateProfile(const Profile &profile)
 {
+    const auto *spec = findDeviceSpec(profile.device);
+    if (!spec) {
+        return Result<void>::failure(ErrorCode::Invalid,
+                                     QStringLiteral("Unsupported profile device."));
+    }
     if (!validId(profile.id)) {
         return Result<void>::failure(ErrorCode::Invalid,
                                      QStringLiteral("Profile ID must be a lowercase UUID."));
@@ -169,13 +177,13 @@ Result<void> validateProfile(const Profile &profile)
     }
     for (std::size_t index = 0; index < profile.layers.size(); ++index) {
         const auto &layer = profile.layers[index];
-        if (layer.size() != demoControls().size()) {
+        if (layer.size() != spec->controls.size()) {
             return Result<void>::failure(
                 ErrorCode::Invalid,
                 QStringLiteral("Layer %1 must contain every known control exactly once.")
                     .arg(index + 1));
         }
-        for (const auto &control : demoControls()) {
+        for (const auto &control : spec->controls) {
             const auto binding = layer.constFind(control.id);
             if (binding == layer.cend()) {
                 return Result<void>::failure(ErrorCode::Invalid,
@@ -212,6 +220,7 @@ QJsonObject profileToJson(const Profile &profile)
         layers.append(controls);
     }
     return {{QStringLiteral("version"), profileVersion},
+            {QStringLiteral("device"), profile.device},
             {QStringLiteral("id"), profile.id},
             {QStringLiteral("name"), profile.name},
             {QStringLiteral("revision"), profile.revision},
@@ -225,18 +234,25 @@ Result<Profile> profileFromJson(const QJsonObject &object)
         return Result<Profile>::failure(ErrorCode::Invalid,
                                         QStringLiteral("Unsupported profile schema version."));
     }
+    const auto device = object.value(QStringLiteral("device"));
     const auto id = object.value(QStringLiteral("id"));
     const auto name = object.value(QStringLiteral("name"));
     const auto revision = object.value(QStringLiteral("revision"));
     const auto thumbLayer = object.value(QStringLiteral("thumbLayer"));
     const auto layers = object.value(QStringLiteral("layers"));
-    if (object.size() != 6 || !id.isString() || !name.isString() || !revision.isDouble() ||
-        !thumbLayer.isBool() || !layers.isArray()) {
+    if (object.size() != 7 || !device.isString() || !id.isString() || !name.isString() ||
+        !revision.isDouble() || !thumbLayer.isBool() || !layers.isArray()) {
         return Result<Profile>::failure(ErrorCode::Invalid,
                                         QStringLiteral("Invalid profile fields."));
     }
+    const auto *spec = findDeviceSpec(device.toString());
+    if (!spec) {
+        return Result<Profile>::failure(ErrorCode::Invalid,
+                                        QStringLiteral("Unsupported profile device."));
+    }
 
     Profile profile;
+    profile.device = spec->id;
     profile.id = id.toString();
     profile.name = name.toString();
     profile.revision = revision.toInteger(-1);
@@ -249,14 +265,14 @@ Result<Profile> profileFromJson(const QJsonObject &object)
 
     for (std::size_t index = 0; index < profile.layers.size(); ++index) {
         const auto layer = layerArray.at(static_cast<qsizetype>(index));
-        if (!layer.isObject() || layer.toObject().size() != demoControls().size()) {
+        if (!layer.isObject() || layer.toObject().size() != spec->controls.size()) {
             return Result<Profile>::failure(
                 ErrorCode::Invalid,
                 QStringLiteral("Layer %1 must contain every known control exactly once.")
                     .arg(index + 1));
         }
         const auto controls = layer.toObject();
-        for (const auto &control : demoControls()) {
+        for (const auto &control : spec->controls) {
             const auto entry = controls.value(control.id).toObject();
             const auto label = entry.value(QStringLiteral("label"));
             const auto keys = entry.value(QStringLiteral("keys"));
@@ -443,6 +459,10 @@ Result<Revision> ProfileStore::save(const Profile &profile, Revision expected)
         return Result<Revision>::failure(
             ErrorCode::Conflict,
             QStringLiteral("The saved profile changed. Reload it and try again."));
+    }
+    if (current != profiles.value().cend() && current->device != profile.device) {
+        return Result<Revision>::failure(
+            ErrorCode::Invalid, QStringLiteral("A saved profile cannot change its device type."));
     }
     if (expected == 0 && profiles.value().size() == maxProfiles) {
         return Result<Revision>::failure(

@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import termios
 
 
 STEPS = [(f"key{number:02}", f"Press and release numbered button {number:02} once.")
@@ -43,6 +44,12 @@ def capture(command, destination):
                 process.kill()
                 process.wait()
             raise
+        finally:
+            # Input typed during a sample belongs to that sample, never to the
+            # next prompt. In particular, a queued 'q' must not quit the guide.
+            # Leave echo enabled: unexpected terminal output remains visible and
+            # must be investigated separately from this prompt-isolation fix.
+            termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
 
 
 def main():
@@ -94,7 +101,10 @@ def main():
                 attempt += 1
                 destination = output / f"{number:02}-{label}-{attempt}.jsonl"
                 result = capture([str(binary), "--capture-pad", "--label", label, "--seconds", "8"], destination)
-                frames = [json.loads(line) for line in destination.read_text().splitlines()]
+                try:
+                    frames = [json.loads(line) for line in destination.read_text().splitlines()]
+                except json.JSONDecodeError:
+                    frames = []
                 valid = result == 0 and frames and frames[-1].get("type") == "complete"
                 if valid:
                     print("Sample saved. This still needs event review to establish the mapping.")

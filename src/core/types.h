@@ -13,6 +13,7 @@ namespace xkeys
 {
 
 using ControlId = QString;
+using DeviceId = QString;
 using ProfileId = QString;
 using Revision = qint64;
 
@@ -72,6 +73,7 @@ struct Binding {
 };
 
 struct Profile {
+    DeviceId device;
     ProfileId id;
     QString name;
     Revision revision = 0;
@@ -79,6 +81,21 @@ struct Profile {
     std::array<QMap<ControlId, Binding>, 2> layers;
 
     bool operator==(const Profile &) const = default;
+};
+
+enum class ControlKind { Button, Impulse };
+
+struct Control {
+    ControlId id;
+    QString label;
+    ControlKind kind = ControlKind::Button;
+};
+
+struct DeviceSpec {
+    DeviceId id;
+    QString name;
+    QList<Control> controls;
+    ControlId layerControl;
 };
 
 enum class ControlEventType { Press, Release, Repeat };
@@ -109,11 +126,6 @@ struct Resolution {
     QString error;
     bool layerControl = false;
     OutputBatch output{};
-};
-
-struct Control {
-    ControlId id;
-    QString label;
 };
 
 } // namespace xkeys

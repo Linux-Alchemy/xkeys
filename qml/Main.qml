@@ -139,7 +139,7 @@ ApplicationWindow {
             AppText {
                 objectName: "activeProfileBanner"
                 Layout.fillWidth: true
-                text: !root.controller.connected ? qsTr("Disconnected") : (root.controller.activeProfileId.length > 0 ? qsTr("Active demo: %1 · Layer %2").arg(root.controller.activeProfileName).arg(root.controller.activeLayer) : (root.controller.editing ? qsTr("Editing %1 · output off").arg(root.controller.selectedProfileName) : qsTr("No active demo profile")))
+                text: !root.controller.connected ? qsTr("Disconnected") : (root.controller.activeProfileId.length > 0 ? qsTr("Active demo: %1 · Layer %2").arg(root.controller.activeProfileName).arg(root.controller.activeLayer) : (root.controller.editing ? qsTr("Editing %1 · output off").arg(root.controller.selectedProfileName) : (root.controller.mode === "Edit" ? qsTr("Another editor is editing") : qsTr("No active demo profile"))))
                 color: root.controller.activeProfileId.length > 0 ? "#9ad5b5" : "#aab6c3"
                 horizontalAlignment: Text.AlignRight
             }

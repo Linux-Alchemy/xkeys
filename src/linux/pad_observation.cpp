@@ -1,16 +1,15 @@
 #include "event_io.h"
 
 #include <QJsonArray>
+#include <QList>
 
 #include <algorithm>
-#include <array>
 #include <linux/input-event-codes.h>
 
 namespace xkeys::pad
 {
 namespace
 {
-constexpr int sourceCount = 3;
 constexpr int batchLimit = 128;
 constexpr int eventLimit = 8192;
 constexpr int drainMs = 2000;
@@ -19,7 +18,9 @@ class Observation
 {
   public:
     Observation(const TartarusDescriptor &device, const QString &label, int durationMs, Io &io)
-        : m_device(device), m_label(label), m_durationMs(durationMs), m_io(io)
+        : m_device(device), m_label(label), m_durationMs(durationMs), m_io(io),
+          m_sourceCount(static_cast<int>(device.interfaces.size())), m_open(m_sourceCount, false),
+          m_grabbed(m_sourceCount, false)
     {
     }
 
@@ -29,11 +30,12 @@ class Observation
     {
         const auto checked = discoverTartarus(m_device.interfaces);
         if (!checked || checked.value().usbParent != m_device.usbParent ||
-            checked.value().interfaces != m_device.interfaces || m_durationMs < 2000 ||
-            m_durationMs > 15000 || m_label.isEmpty() || m_label.size() > 64) {
+            checked.value().interfaces != m_device.interfaces || m_sourceCount <= 0 ||
+            m_durationMs < 2000 || m_durationMs > 15000 || m_label.isEmpty() ||
+            m_label.size() > 64) {
             return finish(QStringLiteral("error"), QStringLiteral("Invalid observation request."));
         }
-        for (int source = 0; source < sourceCount; ++source) {
+        for (int source = 0; source < m_sourceCount; ++source) {
             if (m_io.cancelled()) {
                 return finish(QStringLiteral("cancelled"), QStringLiteral("Capture cancelled."));
             }
@@ -50,7 +52,7 @@ class Observation
         if (const auto error = checkNeutral(); !error.isEmpty()) {
             return finish(QStringLiteral("error"), error);
         }
-        for (int source = 0; source < sourceCount; ++source) {
+        for (int source = 0; source < m_sourceCount; ++source) {
             if (m_io.cancelled()) {
                 return finish(QStringLiteral("cancelled"), QStringLiteral("Capture cancelled."));
             }
@@ -69,7 +71,7 @@ class Observation
         }
         // Reject meaningful input queued while acquiring the group. Do not label
         // a pre-Ready press as evidence for the requested physical control.
-        for (int source = 0; source < sourceCount; ++source) {
+        for (int source = 0; source < m_sourceCount; ++source) {
             bool empty = false;
             for (int count = 0; count < batchLimit; ++count) {
                 const auto event = m_io.read(source);
@@ -122,7 +124,7 @@ class Observation
                 }
                 nextValidation = m_io.elapsedMs() + 250;
             }
-            for (int source = 0; source < sourceCount; ++source) {
+            for (int source = 0; source < m_sourceCount; ++source) {
                 for (int count = 0; count < batchLimit; ++count) {
                     const auto event = m_io.read(source);
                     if (!event) {
@@ -176,7 +178,7 @@ class Observation
 
     QString checkNeutral()
     {
-        for (int source = 0; source < sourceCount; ++source) {
+        for (int source = 0; source < m_sourceCount; ++source) {
             const auto neutral = m_io.neutral(source);
             if (!neutral) {
                 return neutral.error().message;
@@ -190,7 +192,7 @@ class Observation
 
     void closeAll()
     {
-        for (int source = 0; source < sourceCount; ++source) {
+        for (int source = 0; source < m_sourceCount; ++source) {
             if (m_open[source]) {
                 m_io.close(source);
                 m_open[source] = false;
@@ -206,7 +208,7 @@ class Observation
         bool drainNotified = false;
         do {
             neutral = true;
-            for (int source = 0; source < sourceCount; ++source) {
+            for (int source = 0; source < m_sourceCount; ++source) {
                 if (!m_grabbed[source]) {
                     continue;
                 }
@@ -258,8 +260,9 @@ class Observation
     QString m_label;
     int m_durationMs;
     Io &m_io;
-    std::array<bool, sourceCount> m_open{};
-    std::array<bool, sourceCount> m_grabbed{};
+    int m_sourceCount;
+    QList<bool> m_open;
+    QList<bool> m_grabbed;
     int m_events = 0;
     bool m_activity = false;
 };

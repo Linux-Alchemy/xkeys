@@ -1,5 +1,6 @@
 #pragma once
 
+#include "device_spec.h"
 #include "types.h"
 
 #include <QJsonObject>
@@ -7,7 +8,8 @@
 namespace xkeys
 {
 
-Profile makeBlankProfile(const ProfileId &id, const QString &name);
+Profile makeBlankProfile(const ProfileId &id, const QString &name,
+                         const DeviceId &device = defaultDeviceId());
 Result<void> validateProfile(const Profile &profile);
 QJsonObject profileToJson(const Profile &profile);
 Result<Profile> profileFromJson(const QJsonObject &object);

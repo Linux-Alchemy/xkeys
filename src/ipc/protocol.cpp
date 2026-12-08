@@ -1,5 +1,6 @@
 #include "protocol.h"
 
+#include "core/device_spec.h"
 #include "core/profile_store.h"
 #include "core/remapper.h"
 
@@ -17,7 +18,7 @@ namespace xkeys::ipc
 
 namespace
 {
-constexpr int version = 2;
+constexpr int version = 3;
 constexpr qsizetype maxIdLength = 64;
 constexpr qsizetype maxOutputEvents = 512;
 constexpr std::pair<Operation, QLatin1StringView> operations[] = {
@@ -232,10 +233,7 @@ bool parseReply(const QJsonObject &object, const Request &request, QString &erro
     return result.isObject();
 }
 
-bool knownControl(const ControlId &id)
-{
-    return std::ranges::find(demoControls(), id, &Control::id) != demoControls().end();
-}
+bool knownControl(const ControlId &id) { return xkeys::knownControl(defaultDeviceId(), id); }
 
 QString modeName(Mode mode)
 {
@@ -315,16 +313,19 @@ std::optional<Snapshot> snapshotFromJson(const QJsonObject &object)
     result.activeRevision = revision.toInteger();
     result.editProfileId = editId.toString();
     result.activeLayer = layer.toInt();
+    const auto &spec = tartarusV2Spec();
     const auto heldArray = held.toArray();
     for (const auto item : heldArray) {
-        const auto control = item.toString();
-        if (!knownControl(control) || result.heldControls.contains(control) ||
-            control == QStringLiteral("wheelUp") || control == QStringLiteral("wheelDown")) {
+        const auto controlId = item.toString();
+        const auto *control = findControl(spec, controlId);
+        if (!control || result.heldControls.contains(controlId) ||
+            control->kind == ControlKind::Impulse) {
             return std::nullopt;
         }
-        result.heldControls.append(control);
+        result.heldControls.append(controlId);
     }
-    if ((result.activeLayer == 2 && !result.heldControls.contains(QStringLiteral("thumb"))) ||
+    if ((result.activeLayer == 2 &&
+         (spec.layerControl.isEmpty() || !result.heldControls.contains(spec.layerControl))) ||
         (result.heldControls.isEmpty() && !keys->isEmpty())) {
         return std::nullopt;
     }
@@ -383,9 +384,10 @@ std::optional<Resolution> resolutionFromJson(const QJsonObject &object)
         keys->size() > 16 || !blank.isBool() || !layerControl.isBool()) {
         return std::nullopt;
     }
+    const auto &spec = tartarusV2Spec();
     if (layerControl.toBool()) {
-        if (control != QStringLiteral("thumb") || blank.toBool() || !keys->isEmpty() ||
-            label != QStringLiteral("Layer %1").arg(layer.toInt())) {
+        if (spec.layerControl.isEmpty() || control != spec.layerControl || blank.toBool() ||
+            !keys->isEmpty() || label != QStringLiteral("Layer %1").arg(layer.toInt())) {
             return std::nullopt;
         }
     } else if (blank.toBool() != keys->isEmpty() || label != chordLabel(*keys)) {
@@ -399,6 +401,7 @@ std::optional<Resolution> resolutionFromJson(const QJsonObject &object)
 QJsonObject metadataToJson(const Profile &profile)
 {
     return {{QStringLiteral("id"), profile.id},
+            {QStringLiteral("device"), profile.device},
             {QStringLiteral("name"), profile.name},
             {QStringLiteral("revision"), profile.revision},
             {QStringLiteral("thumbLayer"), profile.thumbLayer}};
@@ -407,12 +410,14 @@ QJsonObject metadataToJson(const Profile &profile)
 bool validMetadata(const QJsonObject &object)
 {
     const auto revision = object.value(QStringLiteral("revision")).toInteger(-1);
-    if (object.size() != 4 || revision <= 0 ||
+    const auto device = object.value(QStringLiteral("device"));
+    if (object.size() != 5 || !device.isString() || revision <= 0 ||
         !object.value(QStringLiteral("thumbLayer")).isBool()) {
         return false;
     }
-    auto profile = makeBlankProfile(object.value(QStringLiteral("id")).toString(),
-                                    object.value(QStringLiteral("name")).toString());
+    auto profile =
+        makeBlankProfile(object.value(QStringLiteral("id")).toString(),
+                         object.value(QStringLiteral("name")).toString(), device.toString());
     profile.revision = revision;
     return static_cast<bool>(validateProfile(profile));
 }

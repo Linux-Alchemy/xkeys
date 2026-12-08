@@ -453,6 +453,8 @@ class CaptureTest : public QObject
         QTest::newRow("mixed-demo") << QStringList{"--capture-pad", "--demo", "--label", "key01"};
         QTest::newRow("missing-label") << QStringList{"--capture-pad"};
         QTest::newRow("invalid-label") << QStringList{"--capture-pad", "--label", "bad label"};
+        QTest::newRow("flag-shaped-label")
+            << QStringList{"--capture-pad", "--label", "--capture-pad-worker"};
         QTest::newRow("too-long") << QStringList{"--capture-pad", "--label", "key01", "--seconds",
                                                  "60"};
         QTest::newRow("too-short")
