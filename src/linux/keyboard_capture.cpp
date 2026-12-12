@@ -1,9 +1,9 @@
 #include "keyboard_capture.h"
 
+#include "evdev_group.h"
 #include "keyboard_inventory.h"
 
 #include <QElapsedTimer>
-#include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -11,22 +11,19 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
-#include <climits>
 #include <csignal>
 #include <fcntl.h>
 #include <libevdev/libevdev.h>
 #include <linux/input.h>
-#include <memory>
 #include <poll.h>
-#include <sys/ioctl.h>
 #include <sys/stat.h>
-#include <time.h>
 #include <unistd.h>
 
 namespace xkeys::keyboard
 {
 namespace
 {
+using namespace linux_input;
 constexpr qint64 heartbeatLimit = 1000;
 constexpr qint64 recordingLimit = 10000;
 constexpr qint64 drainLimit = 2000;
@@ -464,9 +461,7 @@ bool writeFrame(const QString &type, const QList<int> &codes = {}, const QString
 
     QByteArray frame = QJsonDocument(object).toJson(QJsonDocument::Compact);
     frame.append('\n');
-    return frame.size() <= pipeFrameLimit &&
-           ::write(STDOUT_FILENO, frame.constData(), static_cast<std::size_t>(frame.size())) ==
-               frame.size();
+    return writeBoundedFrame(STDOUT_FILENO, frame, pipeFrameLimit, 100);
 }
 
 volatile std::sig_atomic_t interrupted = 0;
@@ -498,41 +493,11 @@ bool configureCaptureProcess()
            sigaction(SIGPIPE, &ignoreAction, nullptr) == 0;
 }
 
-class DeviceHandle
+NodeIdentity toIdentity(const Interface &expected)
 {
-  public:
-    ~DeviceHandle() { close(); }
-
-    DeviceHandle() = default;
-    DeviceHandle(const DeviceHandle &) = delete;
-    DeviceHandle &operator=(const DeviceHandle &) = delete;
-
-    void close()
-    {
-        device.reset();
-        if (fd >= 0) {
-            ::close(fd);
-            fd = -1;
-        }
-    }
-
-    int fd = -1;
-    std::unique_ptr<libevdev, decltype(&libevdev_free)> device{nullptr, libevdev_free};
-    bool syncing = false;
-};
-
-bool matchesDescriptor(int fd, const Interface &expected)
-{
-    struct stat metadata{};
-    input_id identity{};
-    return fstat(fd, &metadata) == 0 && S_ISCHR(metadata.st_mode) &&
-           static_cast<quint64>(metadata.st_rdev) == expected.deviceNumber &&
-           static_cast<quint64>(metadata.st_dev) == expected.filesystemDevice &&
-           static_cast<quint64>(metadata.st_ino) == expected.inode &&
-           metadata.st_ctim.tv_sec == expected.ctimeSeconds &&
-           metadata.st_ctim.tv_nsec == expected.ctimeNanoseconds &&
-           ioctl(fd, EVIOCGID, &identity) == 0 && identity.bustype == BUS_USB &&
-           identity.vendor == expected.vendor && identity.product == expected.productId;
+    return {expected.path,   expected.deviceNumber, expected.filesystemDevice,
+            expected.inode,  expected.ctimeSeconds, expected.ctimeNanoseconds,
+            expected.vendor, expected.productId};
 }
 
 class LinuxCaptureIo final : public CaptureIo
@@ -548,30 +513,15 @@ class LinuxCaptureIo final : public CaptureIo
     {
         const auto &expected = m_group.interfaces.at(source);
         auto &handle = m_devices.at(source);
-        const auto path = QFile::encodeName(expected.path);
-        handle.fd = ::open(path.constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
-        if (handle.fd < 0) {
-            return Result<void>::failure(
-                ErrorCode::Io, QStringLiteral("Cannot open the selected keyboard interface %1.")
-                                   .arg(expected.name));
+        const auto opened = handle.open(
+            toIdentity(expected),
+            QStringLiteral("Cannot open the selected keyboard interface %1.").arg(expected.name),
+            QStringLiteral("The selected keyboard interface changed. Choose it again."));
+        if (!opened) {
+            return opened;
         }
-        if (!matchesDescriptor(handle.fd, expected)) {
-            handle.close();
-            return Result<void>::failure(
-                ErrorCode::Invalid,
-                QStringLiteral("The selected keyboard interface changed. Choose it again."));
-        }
-
-        libevdev *device = nullptr;
-        if (libevdev_new_from_fd(handle.fd, &device) < 0) {
-            handle.close();
-            return Result<void>::failure(
-                ErrorCode::Io,
-                QStringLiteral("Cannot initialize the selected keyboard interface."));
-        }
-        handle.device.reset(device);
-        const QString name = QString::fromUtf8(libevdev_get_name(device)).trimmed();
-        if (name != expected.name || libevdev_set_clock_id(device, CLOCK_MONOTONIC) < 0) {
+        const QString name = QString::fromUtf8(libevdev_get_name(handle.device())).trimmed();
+        if (name != expected.name) {
             handle.close();
             return Result<void>::failure(
                 ErrorCode::Invalid,
@@ -582,21 +532,9 @@ class LinuxCaptureIo final : public CaptureIo
 
     Result<void> grabDevice(int source) override
     {
-        auto &handle = m_devices.at(source);
-        const int result = libevdev_grab(handle.device.get(), LIBEVDEV_GRAB);
-        if (result == -EBUSY) {
-            return Result<void>::failure(
-                ErrorCode::Conflict,
-                QStringLiteral(
-                    "A selected keyboard interface is already grabbed by another program."));
-        }
-        if (result < 0) {
-            return Result<void>::failure(
-                ErrorCode::Io,
-                QStringLiteral(
-                    "Cannot exclusively grab every interface of the selected keyboard."));
-        }
-        return Result<void>::success();
+        return m_devices.at(source).grab(
+            QStringLiteral("A selected keyboard interface is already grabbed by another program."),
+            QStringLiteral("Cannot exclusively grab every interface of the selected keyboard."));
     }
 
     Result<void> validateGroup() override
@@ -617,7 +555,7 @@ class LinuxCaptureIo final : public CaptureIo
         for (qsizetype index = 0; index < found->interfaces.size(); ++index) {
             const auto &interface = found->interfaces.at(index);
             if (!interface.sameIdentity(m_group.interfaces.at(index)) ||
-                !matchesDescriptor(m_devices.at(index).fd, interface)) {
+                !m_devices.at(index).matches(toIdentity(interface))) {
                 return changedGroup();
             }
         }
@@ -626,54 +564,39 @@ class LinuxCaptureIo final : public CaptureIo
 
     Result<bool> neutral(int source) override
     {
-        std::array<unsigned char, (KEY_CNT + CHAR_BIT - 1) / CHAR_BIT> bits{};
-        if (ioctl(m_devices.at(source).fd, EVIOCGKEY(bits.size()), bits.data()) < 0) {
-            if (errno == ENODEV) {
-                return Result<bool>::failure(
-                    ErrorCode::NotFound,
-                    QStringLiteral("A selected keyboard interface disconnected."));
-            }
-            return Result<bool>::failure(
-                ErrorCode::Io, QStringLiteral("Cannot check the selected keyboard's held keys."));
-        }
-        return Result<bool>::success(
-            std::ranges::none_of(bits, [](unsigned char bitsByte) { return bitsByte != 0; }));
+        return m_devices.at(source).neutral(
+            false, QStringLiteral("Cannot check the selected keyboard's held keys."),
+            QStringLiteral("A selected keyboard interface disconnected."));
     }
 
     Result<DeviceRead> readDevice(int source) override
     {
         using Read = Result<DeviceRead>;
-        auto &handle = m_devices.at(source);
         input_event event{};
-        const auto mode = handle.syncing ? LIBEVDEV_READ_FLAG_SYNC : LIBEVDEV_READ_FLAG_NORMAL;
-        const int result = libevdev_next_event(handle.device.get(), mode, &event);
-        if (result == -EAGAIN) {
-            handle.syncing = false;
+        const auto status = m_devices.at(source).nextEvent(
+            event, QStringLiteral("Cannot read the selected keyboard interface."));
+        if (!status) {
+            return Read::failure(status.error().code, status.error().message);
+        }
+        switch (status.value()) {
+        case ReadStatus::Empty:
             return Read::success({});
-        }
-        if (result == -EINTR) {
+        case ReadStatus::Ignored:
             return Read::success({ReadKind::Ignored});
-        }
-        if (result == -ENODEV) {
-            return Read::success({ReadKind::Disconnected});
-        }
-        if (result < 0) {
-            return Read::failure(ErrorCode::Io,
-                                 QStringLiteral("Cannot read the selected keyboard interface."));
-        }
-        if (handle.syncing) {
-            return Read::success({ReadKind::Ignored});
-        }
-        if (result == LIBEVDEV_READ_STATUS_SYNC) {
-            handle.syncing = true;
+        case ReadStatus::SyncDropped:
             return Read::success({ReadKind::SyncDropped});
+        case ReadStatus::Disconnected:
+            return Read::success({ReadKind::Disconnected});
+        case ReadStatus::Event: {
+            if (event.type != EV_KEY) {
+                return Read::success({ReadKind::Ignored});
+            }
+            const qint64 time =
+                static_cast<qint64>(event.input_event_sec) * 1000000 + event.input_event_usec;
+            return Read::success({ReadKind::Key, event.code, event.value, time});
         }
-        if (event.type != EV_KEY) {
-            return Read::success({ReadKind::Ignored});
         }
-        const qint64 time =
-            static_cast<qint64>(event.input_event_sec) * 1000000 + event.input_event_usec;
-        return Read::success({ReadKind::Key, event.code, event.value, time});
+        return Read::success({});
     }
 
     void closeDevice(int source) override { m_devices.at(source).close(); }
@@ -683,14 +606,7 @@ class LinuxCaptureIo final : public CaptureIo
         return m_clock.msecsSinceReference() - m_processStart + m_clock.elapsed();
     }
 
-    qint64 eventTimeUs() const override
-    {
-        timespec time{};
-        if (clock_gettime(CLOCK_MONOTONIC, &time) != 0) {
-            return -1;
-        }
-        return static_cast<qint64>(time.tv_sec) * 1000000 + time.tv_nsec / 1000;
-    }
+    qint64 eventTimeUs() const override { return monotonicTimeUs(); }
 
     ParentInput readParent() override
     {
@@ -749,8 +665,8 @@ class LinuxCaptureIo final : public CaptureIo
             fds.at(count++) = {STDIN_FILENO, POLLIN, 0};
         }
         for (const auto &device : m_devices) {
-            if (device.fd >= 0) {
-                fds.at(count++) = {device.fd, POLLIN, 0};
+            if (device.isOpen()) {
+                fds.at(count++) = {device.fd(), POLLIN, 0};
             }
         }
         poll(fds.data(), count, milliseconds);
@@ -774,7 +690,7 @@ class LinuxCaptureIo final : public CaptureIo
     const Group &m_group;
     qint64 m_processStart;
     QElapsedTimer m_clock;
-    std::array<DeviceHandle, maxDevices> m_devices{};
+    std::array<EvdevHandle, maxDevices> m_devices{};
     QByteArray m_parentBuffer;
     bool m_inputClosed = false;
 };
@@ -790,7 +706,7 @@ int captureKeyboard(const QString &id, const QString &fingerprint, qint64 proces
     if (!configureCaptureProcess()) {
         return 2;
     }
-    if (getuid() == 0 || geteuid() == 0) {
+    if (!isRegularUser()) {
         writeFrame(QStringLiteral("error"), {},
                    QStringLiteral("Run the recorder as the desktop user."));
         return 2;

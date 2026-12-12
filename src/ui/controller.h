@@ -3,14 +3,14 @@
 #include "capture_backend.h"
 #include "hyprland_context.h"
 #include "ipc/protocol.h"
+#include "recording_session.h"
+#include "service_client.h"
 
-#include <QElapsedTimer>
-#include <QLocalSocket>
 #include <QObject>
 #include <QQmlEngine>
-#include <QTimer>
 #include <QVariantList>
 
+#include <memory>
 #include <optional>
 
 namespace xkeys
@@ -23,9 +23,11 @@ class Controller : public QObject
     QML_UNCREATABLE("Created by the application")
 
     Q_PROPERTY(bool connected READ connected NOTIFY connectionChanged)
+    Q_PROPERTY(bool hardwareTestMode READ hardwareTestMode NOTIFY connectionChanged)
     Q_PROPERTY(bool pending READ pending NOTIFY pendingChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY connectionChanged)
     Q_PROPERTY(QString errorText READ errorText NOTIFY errorChanged)
+    Q_PROPERTY(QString modeReason READ modeReason NOTIFY simulationChanged)
     Q_PROPERTY(QString selectedControl READ selectedControl NOTIFY resolutionChanged)
     Q_PROPERTY(QString bindingLabel READ bindingLabel NOTIFY resolutionChanged)
     Q_PROPERTY(int selectedLayer READ selectedLayer NOTIFY resolutionChanged)
@@ -37,7 +39,6 @@ class Controller : public QObject
     Q_PROPERTY(bool hasProfile READ hasProfile NOTIFY profileChanged)
     Q_PROPERTY(bool thumbLayer READ thumbLayer NOTIFY profileChanged)
     Q_PROPERTY(int editLayer READ editLayer NOTIFY profileChanged)
-    Q_PROPERTY(QString bindingActionLabel READ bindingActionLabel NOTIFY profileChanged)
     Q_PROPERTY(QString activeProfileId READ activeProfileId NOTIFY simulationChanged)
     Q_PROPERTY(QString activeProfileName READ activeProfileName NOTIFY simulationChanged)
     Q_PROPERTY(QString mode READ mode NOTIFY simulationChanged)
@@ -57,6 +58,7 @@ class Controller : public QObject
     Q_PROPERTY(QString draftChord READ draftChord NOTIFY recordingChanged)
     Q_PROPERTY(bool recordingBusy READ recordingBusy NOTIFY recordingChanged)
     Q_PROPERTY(bool canSaveDraft READ canSaveDraft NOTIFY recordingChanged)
+    Q_PROPERTY(bool canAcknowledgeConflict READ canAcknowledgeConflict NOTIFY recordingChanged)
     Q_PROPERTY(QStringList bindingConflicts READ bindingConflicts NOTIFY recordingChanged)
     Q_PROPERTY(bool conflictsChecked READ conflictsChecked NOTIFY recordingChanged)
     Q_PROPERTY(QString conflictCheckNote READ conflictCheckNote NOTIFY recordingChanged)
@@ -70,12 +72,16 @@ class Controller : public QObject
     explicit Controller(QObject *parent = nullptr);
     Controller(std::unique_ptr<CaptureBackend> capture, std::unique_ptr<ShortcutContext> context,
                QObject *parent = nullptr);
+    ~Controller() override;
     void startDemo(const QString &socketPath = {}, const QString &profilesDir = {});
+    void startHardwareTest(const QString &socketPath = {}, const QString &profilesDir = {});
 
     bool connected() const;
+    bool hardwareTestMode() const;
     bool pending() const;
     QString statusText() const;
     QString errorText() const;
+    QString modeReason() const;
     QString selectedControl() const;
     QString bindingLabel() const;
     int selectedLayer() const;
@@ -87,7 +93,6 @@ class Controller : public QObject
     bool hasProfile() const;
     bool thumbLayer() const;
     int editLayer() const;
-    QString bindingActionLabel() const;
     QString activeProfileId() const;
     QString activeProfileName() const;
     QString mode() const;
@@ -106,6 +111,7 @@ class Controller : public QObject
     QString draftChord() const;
     bool recordingBusy() const;
     bool canSaveDraft() const;
+    bool canAcknowledgeConflict() const;
     QStringList bindingConflicts() const;
     bool conflictsChecked() const;
     QString conflictCheckNote() const;
@@ -130,11 +136,11 @@ class Controller : public QObject
     Q_INVOKABLE void deleteSelected();
     Q_INVOKABLE void editSelected();
     Q_INVOKABLE void activateSelected();
+    Q_INVOKABLE void enterTestSelected();
+    Q_INVOKABLE void resumeTest();
     Q_INVOKABLE void deactivate();
     Q_INVOKABLE void setEditLayer(int layer);
     Q_INVOKABLE void setThumbLayer(bool enabled);
-    // Legacy demo test fixture.
-    void assignSample(int preset, const QString &label);
     Q_INVOKABLE void clearBinding();
     Q_INVOKABLE void simulate(const QString &controlId, bool hold);
     Q_INVOKABLE void releaseAll();
@@ -153,68 +159,23 @@ class Controller : public QObject
     void recordingChanged();
 
   private:
-    enum class State { Disconnected, Connecting, Handshake, Ready };
-    enum class RecordState { Idle, Preparing, Recording, Stopping, Draft, Saving, Error };
-
-    struct RecordTarget {
-        ProfileId profileId;
-        Revision revision;
-        ControlId control;
-        int layer;
-    };
-
-    void setState(State state);
     void setError(const QString &error);
-    void fail(const QString &error);
-    void tryConnect();
-    void handleSocketError(QLocalSocket::LocalSocketError error);
-    void send(ipc::Operation operation, const QJsonObject &args = {});
-    void readReplies();
-    bool applyReply(const ipc::Request &request, const QJsonObject &data);
-    bool applyProfiles(const QJsonObject &data);
-    void clearPending();
+    void sendRequest(ipc::Operation operation, const QJsonObject &args = {});
+    void sendAfterLeavingEdit(ipc::Operation operation, const QJsonObject &args = {});
+    void handleReply(const ServiceReply &reply);
+    void handleEvent(const ipc::ServerEvent &event);
     void clearRuntime();
+    void clearEditLease();
     void updateBinding(const Binding &binding);
     void saveProfile(const Profile &profile);
     Binding editBinding() const;
     QJsonObject selectedVersion() const;
     bool canChange() const;
-    bool validRecordTarget() const;
-    const KeyboardSelection *selectedKeyboard() const;
-    QString savedChordLabel(const QList<int> &codes) const;
-    void finishCapture(const QList<int> &codes);
-    void captureEnded(const QString &reason, bool failed);
-    void discardDraft(RecordState next, const QString &message = {});
-    void setRecordState(RecordState state, const QString &message);
-    void cancelRecording();
-    void clearEditLease();
+    const DeviceSpec &currentSpec() const;
+    bool isLayerControl(const QString &controlId) const;
 
-    std::unique_ptr<CaptureBackend> m_capture;
-    std::unique_ptr<ShortcutContext> m_context;
-    QList<KeyboardSelection> m_keyboards;
-    QString m_recordingKeyboardId;
-    QString m_layoutKeyboardId;
-    QString m_inventoryError;
-    std::optional<RecordTarget> m_recordTarget;
-    RecordState m_recordState = RecordState::Idle;
-    QString m_recordMessage;
-    QString m_draftChord;
-    QString m_draftActionLabel;
-    QList<int> m_draftCodes;
-    QStringList m_conflicts;
-    bool m_conflictsChecked = false;
-    bool m_conflictAcknowledged = false;
-    bool m_captureStarted = false;
-    bool m_windowActive = false;
-    bool m_editLease = false;
-    QElapsedTimer m_captureClock;
-    QTimer m_recordingTick;
-
-    State m_state = State::Disconnected;
-    QString m_socketOverride;
-    QString m_profilesOverride;
-    QString m_endpoint;
-    QString m_profilesDir;
+    ServiceClient m_client;
+    RecordingSession m_recording;
     QString m_error;
     Resolution m_resolution;
     ipc::Snapshot m_snapshot;
@@ -222,12 +183,7 @@ class Controller : public QObject
     std::optional<Profile> m_selected;
     QString m_editControl;
     int m_editLayer = 1;
-    std::optional<ipc::Request> m_pending;
-    bool m_launched = false;
-    QElapsedTimer m_startClock;
-    QTimer m_retry;
-    QTimer m_deadline;
-    QLocalSocket m_socket;
+    bool m_editLease = false;
 };
 
 } // namespace xkeys

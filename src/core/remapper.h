@@ -7,8 +7,6 @@
 namespace xkeys
 {
 
-const QList<Control> &demoControls();
-Resolution resolveDemo(ControlId control);
 QString chordLabel(const QList<int> &chord);
 
 class Remapper
@@ -27,6 +25,7 @@ class Remapper
     void releaseChord(const QList<int> &chord, OutputBatch &output);
 
     std::optional<Profile> m_profile;
+    const DeviceSpec *m_spec = nullptr;
     QMap<ControlId, Resolution> m_held;
     QMap<int, int> m_owners;
     QList<int> m_ownedKeys;

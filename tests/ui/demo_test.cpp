@@ -1,3 +1,4 @@
+#include "src/core/profile_store.h"
 #include "src/ui/controller.h"
 
 #include <QFileInfo>
@@ -16,6 +17,7 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include <linux/input-event-codes.h>
 #include <memory>
 
 class UiDemoTest : public QObject
@@ -185,29 +187,22 @@ void UiDemoTest::makeAssignedProfile()
 {
     controller_->createProfile(QStringLiteral("Alpha"));
     QTRY_VERIFY(controller_->hasProfile() && !controller_->pending());
-    controller_->editSelected();
-    QTRY_VERIFY(controller_->editing() && !controller_->pending());
-    controller_->selectControl(QStringLiteral("key01"));
-    controller_->assignSample(0, QStringLiteral("First chord"));
-    QTRY_VERIFY(!controller_->pending());
-    QCOMPARE(controller_->bindingLabel(), QStringLiteral("Ctrl+Alt+E"));
-    controller_->selectControl(QStringLiteral("key02"));
-    controller_->assignSample(1, {});
-    QTRY_VERIFY(!controller_->pending());
-    controller_->selectControl(QStringLiteral("key03"));
-    controller_->assignSample(0, {});
-    QTRY_VERIFY(!controller_->pending());
-    controller_->selectControl(QStringLiteral("thumb"));
-    controller_->assignSample(3, {});
-    QTRY_VERIFY(!controller_->pending());
-    controller_->setThumbLayer(true);
+    const QString id = controller_->selectedProfileId();
+    xkeys::ProfileStore store(directory_->filePath(QStringLiteral("profiles")));
+    const auto loaded = store.load(id);
+    QVERIFY(loaded);
+    auto profile = loaded.value();
+    profile.thumbLayer = true;
+    profile.layers[0].insert(QStringLiteral("key01"),
+                             {QStringLiteral("First chord"), {KEY_LEFTCTRL, KEY_LEFTALT, KEY_E}});
+    profile.layers[0].insert(QStringLiteral("key02"), {{}, {KEY_LEFTSHIFT, KEY_F}});
+    profile.layers[0].insert(QStringLiteral("key03"), {{}, {KEY_LEFTCTRL, KEY_LEFTALT, KEY_E}});
+    profile.layers[0].insert(QStringLiteral("thumb"), {{}, {KEY_SPACE}});
+    profile.layers[1].insert(QStringLiteral("key01"), {{}, {KEY_W}});
+    QVERIFY(store.save(profile, profile.revision));
+    controller_->selectProfile(id);
     QTRY_VERIFY(!controller_->pending());
     QVERIFY(controller_->thumbLayer());
-    controller_->setEditLayer(2);
-    controller_->selectControl(QStringLiteral("key01"));
-    controller_->assignSample(2, {});
-    QTRY_VERIFY(!controller_->pending());
-    controller_->setEditLayer(1);
     controller_->activateSelected();
     QTRY_VERIFY(controller_->mode() == QStringLiteral("Active") && !controller_->pending());
 }
@@ -232,8 +227,30 @@ void UiDemoTest::createsEditsAndActivatesExplicitly()
     QTRY_VERIFY(controller_->editing() && !controller_->pending());
     clickControl(QStringLiteral("key01"));
     QCOMPARE(controller_->bindingLabel(), QStringLiteral("Blank"));
-    controller_->assignSample(0, {});
+    controller_->setThumbLayer(true);
     QTRY_VERIFY(!controller_->pending());
+    QVERIFY(controller_->thumbLayer());
+    QVERIFY(controller_->activeProfileId().isEmpty());
+    // Switching away while in Edit leaves Edit cleanly on the service too.
+    controller_->createProfile(QStringLiteral("Beta"));
+    QTRY_VERIFY(controller_->profiles().size() == 2 && !controller_->pending());
+    QCOMPARE(controller_->mode(), QStringLiteral("Inactive"));
+    QVERIFY(!controller_->editing());
+    QVERIFY(controller_->previewing());
+    const QString betaId = controller_->selectedProfileId();
+    QVERIFY(betaId != alphaId);
+
+    xkeys::ProfileStore store(directory_->filePath(QStringLiteral("profiles")));
+    const auto alphaSaved = store.load(alphaId);
+    QVERIFY(alphaSaved);
+    auto alpha = alphaSaved.value();
+    alpha.layers[0].insert(QStringLiteral("key01"), {{}, {KEY_LEFTCTRL, KEY_LEFTALT, KEY_E}});
+    QVERIFY(store.save(alpha, alpha.revision));
+    controller_->selectProfile(alphaId);
+    QTRY_VERIFY(!controller_->pending());
+    click(QStringLiteral("editProfileButton"));
+    QTRY_VERIFY(controller_->editing() && !controller_->pending());
+    clickControl(QStringLiteral("key01"));
     QCOMPARE(controller_->bindingLabel(), QStringLiteral("Ctrl+Alt+E"));
     QVERIFY(controller_->activeProfileId().isEmpty());
     saveImage(QStringLiteral("phase2-edit.png"));
@@ -248,10 +265,10 @@ void UiDemoTest::createsEditsAndActivatesExplicitly()
     QVERIFY(controller_->blank());
     saveImage(QStringLiteral("phase2-active.png"));
 
-    controller_->createProfile(QStringLiteral("Beta"));
-    QTRY_VERIFY(controller_->profiles().size() == 2 && !controller_->pending());
+    controller_->selectProfile(betaId);
+    QTRY_VERIFY(!controller_->pending());
     QCOMPARE(controller_->activeProfileId(), alphaId);
-    QVERIFY(controller_->selectedProfileId() != alphaId);
+    QCOMPARE(controller_->selectedProfileId(), betaId);
     click(QStringLiteral("activateButton"));
     QTRY_VERIFY(!controller_->pending());
     QCOMPARE(controller_->activeProfileName(), QStringLiteral("Beta"));
@@ -424,7 +441,7 @@ void UiDemoTest::waitsForAcknowledgementAndRejectsWrongReply()
     QTRY_VERIFY(peer->canReadLine());
     auto request = QJsonDocument::fromJson(peer->readLine()).object();
     const auto reply = [&](const QJsonObject &data) {
-        const QJsonObject object{{QStringLiteral("version"), 2},
+        const QJsonObject object{{QStringLiteral("version"), 3},
                                  {QStringLiteral("id"), request.value(QStringLiteral("id"))},
                                  {QStringLiteral("ok"), true},
                                  {QStringLiteral("data"), data}};
@@ -456,6 +473,7 @@ void UiDemoTest::waitsForAcknowledgementAndRejectsWrongReply()
     QCOMPARE(request.value(QStringLiteral("op")).toString(), QStringLiteral("profiles"));
     reply({{QStringLiteral("profiles"),
             QJsonArray{QJsonObject{{QStringLiteral("id"), id},
+                                   {QStringLiteral("device"), QStringLiteral("razer-tartarus-v2")},
                                    {QStringLiteral("name"), QStringLiteral("Alpha")},
                                    {QStringLiteral("revision"), 1},
                                    {QStringLiteral("thumbLayer"), false}}}}});
@@ -471,7 +489,7 @@ void UiDemoTest::waitsForAcknowledgementAndRejectsWrongReply()
     QVERIFY(client.pending());
     QVERIFY(client.selectedControl().isEmpty());
     QVERIFY(client.bindingLabel().isEmpty());
-    const QJsonObject wrong{{QStringLiteral("version"), 2},
+    const QJsonObject wrong{{QStringLiteral("version"), 3},
                             {QStringLiteral("id"), QStringLiteral("wrong-request")},
                             {QStringLiteral("ok"), false},
                             {QStringLiteral("error"), QStringLiteral("Unrelated reply")}};

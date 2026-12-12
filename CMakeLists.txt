@@ -34,6 +34,7 @@ target_link_libraries(xkeys_build_smoke PRIVATE Qt6::Core Qt6::Test)
 add_test(NAME build_smoke COMMAND xkeys_build_smoke)
 
 add_library(xkeys_demo STATIC
+    src/core/device_spec.cpp
     src/core/profile_store.cpp
     src/core/remapper.cpp
     src/ipc/endpoint.cpp
@@ -51,20 +52,53 @@ target_link_libraries(xkeys_remapper_test PRIVATE xkeys_demo Qt6::Test)
 add_test(NAME remapper COMMAND xkeys_remapper_test)
 set_tests_properties(remapper PROPERTIES LABELS remapper TIMEOUT 30)
 
-add_executable(xkeysd src/service/main.cpp src/service/session.cpp)
-target_link_libraries(xkeysd PRIVATE xkeys_demo)
-
 add_library(xkeys_recorder STATIC src/service/shortcut_recorder.cpp)
 target_include_directories(xkeys_recorder PUBLIC "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(xkeys_recorder PUBLIC Qt6::Core)
 
+add_library(xkeys_linux_input STATIC src/linux/evdev_group.cpp)
+target_include_directories(xkeys_linux_input PUBLIC "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(xkeys_linux_input PUBLIC Qt6::Core
+    PRIVATE PkgConfig::LIBEVDEV PkgConfig::LIBUDEV)
+
 add_library(xkeys_keyboard_inventory STATIC src/linux/keyboard_inventory.cpp)
-target_link_libraries(xkeys_keyboard_inventory PUBLIC xkeys_recorder
+target_link_libraries(xkeys_keyboard_inventory PUBLIC xkeys_recorder xkeys_linux_input
     PRIVATE PkgConfig::LIBEVDEV PkgConfig::LIBUDEV)
 
 add_library(xkeys_keyboard_capture STATIC src/linux/keyboard_capture.cpp)
 target_link_libraries(xkeys_keyboard_capture PUBLIC xkeys_keyboard_inventory
-    PRIVATE PkgConfig::LIBEVDEV PkgConfig::LIBUDEV)
+    PRIVATE PkgConfig::LIBEVDEV)
+
+add_library(xkeys_tartarus_device STATIC src/linux/tartarus_device.cpp)
+target_link_libraries(xkeys_tartarus_device PUBLIC xkeys_linux_input PRIVATE PkgConfig::LIBUDEV)
+
+add_library(xkeys_pad_capture STATIC src/linux/event_io.h src/linux/event_io.cpp src/linux/pad_observation.cpp)
+target_link_libraries(xkeys_pad_capture PUBLIC xkeys_tartarus_device PRIVATE PkgConfig::LIBEVDEV)
+
+add_library(xkeys_session STATIC src/service/session.h src/service/session.cpp)
+target_link_libraries(xkeys_session PUBLIC xkeys_demo xkeys_pad_capture)
+
+add_executable(xkeysd src/service/main.cpp)
+target_link_libraries(xkeysd PRIVATE xkeys_session)
+
+add_executable(xkeys_pad_capture_test tests/service/pad_capture_test.cpp)
+target_link_libraries(xkeys_pad_capture_test PRIVATE xkeys_pad_capture Qt6::Test)
+add_dependencies(xkeys_pad_capture_test xkeysd)
+add_test(NAME pad_capture COMMAND xkeys_pad_capture_test)
+set_tests_properties(pad_capture PROPERTIES LABELS "session;device-identity" TIMEOUT 30)
+
+add_executable(xkeys_session_test tests/service/session_test.cpp)
+target_link_libraries(xkeys_session_test PRIVATE xkeys_session Qt6::Test)
+add_test(NAME session_test COMMAND xkeys_session_test)
+set_tests_properties(session_test PROPERTIES LABELS session TIMEOUT 30)
+
+add_executable(xkeys-device-report tools/xkeys-device-report.cpp)
+target_link_libraries(xkeys-device-report PRIVATE xkeys_tartarus_device)
+
+add_executable(xkeys_device_identity_test tests/integration/device_identity_test.cpp)
+target_link_libraries(xkeys_device_identity_test PRIVATE xkeys_tartarus_device Qt6::Test)
+add_test(NAME device_identity COMMAND xkeys_device_identity_test)
+set_tests_properties(device_identity PROPERTIES LABELS device-identity TIMEOUT 30)
 
 add_executable(xkeys-record src/service/capture_main.cpp)
 target_link_libraries(xkeys-record PRIVATE xkeys_keyboard_capture)
@@ -107,7 +141,10 @@ endforeach()
 qt_add_qml_module(xkeys_ui STATIC
     URI XKeys
     OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/XKeys"
-    SOURCES src/ui/controller.h src/ui/controller.cpp
+    SOURCES
+        src/ui/controller.h src/ui/controller.cpp
+        src/ui/recording_session.h src/ui/recording_session.cpp
+        src/ui/service_client.h src/ui/service_client.cpp
     QML_FILES ${demo_qml_files})
 target_include_directories(xkeys_ui PRIVATE "${PROJECT_SOURCE_DIR}/src/ui")
 target_link_libraries(xkeys_ui PUBLIC xkeys_demo xkeys_record_ui Qt6::Quick Qt6::QuickControls2)
@@ -138,7 +175,13 @@ add_dependencies(xkeys_ui_recording_test xkeysd)
 add_test(NAME ui_recording COMMAND xkeys_ui_recording_test)
 set_tests_properties(ui_recording PROPERTIES LABELS "recording;editor")
 
-set_tests_properties(ui_demo ui_recording PROPERTIES TIMEOUT 30
+qt_add_executable(xkeys_ui_test_mode_test tests/ui/test_mode_test.cpp)
+target_include_directories(xkeys_ui_test_mode_test PRIVATE "${PROJECT_SOURCE_DIR}")
+target_link_libraries(xkeys_ui_test_mode_test PRIVATE xkeys_ui xkeys_uiplugin xkeys_session Qt6::Test)
+add_test(NAME ui_test_mode COMMAND xkeys_ui_test_mode_test)
+set_tests_properties(ui_test_mode PROPERTIES LABELS session)
+
+set_tests_properties(ui_demo ui_recording ui_test_mode PROPERTIES TIMEOUT 30
     ENVIRONMENT
         "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORMTHEME=;QT_QUICK_BACKEND=software;QT_FORCE_STDERR_LOGGING=1"
     ENVIRONMENT_MODIFICATION

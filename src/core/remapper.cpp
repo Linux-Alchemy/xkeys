@@ -1,5 +1,6 @@
 #include "remapper.h"
 
+#include "device_spec.h"
 #include "profile_store.h"
 
 #include <algorithm>
@@ -91,59 +92,7 @@ QString keyLabel(int code)
     const auto label = labels.constFind(code);
     return label == labels.cend() ? QStringLiteral("Key %1").arg(code) : label.value();
 }
-
-bool isNotch(const ControlId &control)
-{
-    return control == QStringLiteral("wheelUp") || control == QStringLiteral("wheelDown");
-}
 } // namespace
-
-const QList<Control> &demoControls()
-{
-    static const QList<Control> controls = [] {
-        QList<Control> result;
-        for (int number = 1; number <= 19; ++number) {
-            const QString label = QStringLiteral("%1").arg(number, 2, 10, QLatin1Char('0'));
-            result.append({QStringLiteral("key") + label, label});
-        }
-        result.append({
-            {QStringLiteral("wheelUp"), QStringLiteral("Wheel up")},
-            {QStringLiteral("wheelDown"), QStringLiteral("Wheel down")},
-            {QStringLiteral("wheelClick"), QStringLiteral("Wheel click")},
-            {QStringLiteral("thumb"), QStringLiteral("Thumb")},
-            {QStringLiteral("dpadUp"), QStringLiteral("D-pad up")},
-            {QStringLiteral("dpadRight"), QStringLiteral("D-pad right")},
-            {QStringLiteral("dpadDown"), QStringLiteral("D-pad down")},
-            {QStringLiteral("dpadLeft"), QStringLiteral("D-pad left")},
-            {QStringLiteral("paddle"), QStringLiteral("Paddle")},
-        });
-        return result;
-    }();
-    return controls;
-}
-
-Resolution resolveDemo(ControlId control)
-{
-    Resolution result;
-    result.control = std::move(control);
-    result.valid = std::ranges::any_of(demoControls(), [&result](const Control &candidate) {
-        return candidate.id == result.control;
-    });
-
-    if (!result.valid) {
-        result.error = QStringLiteral("Unknown control.");
-    } else if (result.control == QStringLiteral("key01")) {
-        result.chord = {KEY_LEFTCTRL, KEY_LEFTALT, KEY_E};
-    } else if (result.control == QStringLiteral("key02")) {
-        result.chord = {KEY_LEFTSHIFT, KEY_F};
-    }
-    if (result.valid) {
-        result.blank = result.chord.isEmpty();
-        result.label = chordLabel(result.chord);
-    }
-
-    return result;
-}
 
 QString chordLabel(const QList<int> &chord)
 {
@@ -171,6 +120,7 @@ Result<void> Remapper::activate(const Profile &profile)
         return validation;
     }
 
+    m_spec = findDeviceSpec(profile.device);
     m_profile = profile;
     m_layer = 1;
     return Result<void>::success();
@@ -183,8 +133,11 @@ int Remapper::activeLayer() const { return m_layer; }
 QStringList Remapper::heldControls() const
 {
     QStringList held;
+    if (!m_spec) {
+        return held;
+    }
     held.reserve(m_held.size());
-    for (const auto &control : demoControls()) {
+    for (const auto &control : m_spec->controls) {
         if (m_held.contains(control.id)) {
             held.append(control.id);
         }
@@ -199,14 +152,15 @@ Resolution Remapper::consume(const ControlEvent &event)
     Resolution result;
     result.control = event.control;
     result.layer = m_layer;
-    if (!m_profile) {
+    if (!m_profile || !m_spec) {
         result.error = QStringLiteral("No profile is active.");
         return result;
     }
 
+    const Control *specControl = findControl(*m_spec, event.control);
     const auto &layer = m_profile->layers[static_cast<std::size_t>(m_layer - 1)];
     const auto binding = layer.constFind(event.control);
-    if (binding == layer.cend()) {
+    if (!specControl || binding == layer.cend()) {
         result.error = QStringLiteral("Unknown control.");
         return result;
     }
@@ -227,14 +181,15 @@ Resolution Remapper::consume(const ControlEvent &event)
         return result;
     }
 
-    const bool notch = isNotch(event.control);
-    if (event.type != ControlEventType::Press && !notch) {
+    const bool impulse = specControl->kind == ControlKind::Impulse;
+    if (event.type != ControlEventType::Press && !impulse) {
         result.error = QStringLiteral("This control is not held.");
         return result;
     }
 
     result.valid = true;
-    if (m_profile->thumbLayer && event.control == QStringLiteral("thumb")) {
+    if (m_profile->thumbLayer && !m_spec->layerControl.isEmpty() &&
+        event.control == m_spec->layerControl) {
         m_layer = 2;
         result.layer = m_layer;
         result.layerControl = true;
@@ -247,12 +202,12 @@ Resolution Remapper::consume(const ControlEvent &event)
     result.blank = result.chord.isEmpty();
     result.label = chordLabel(result.chord);
     if (event.type == ControlEventType::Press) {
-        if (!notch) {
+        if (!impulse) {
             // Latch the chosen binding and layer with no transient output events.
             m_held.insert(event.control, result);
         }
         pressChord(result.chord, result.output);
-        if (notch) {
+        if (impulse) {
             releaseChord(result.chord, result.output);
         }
     }

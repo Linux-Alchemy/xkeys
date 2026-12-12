@@ -1,5 +1,5 @@
+#include "core/device_spec.h"
 #include "core/profile_store.h"
-#include "core/remapper.h"
 
 #include <QDir>
 #include <QFile>
@@ -109,6 +109,7 @@ class ProfileTest : public QObject
 void ProfileTest::bothLayersStartBlank()
 {
     const auto profile = makeBlankProfile(firstId, QStringLiteral("Example"));
+    QCOMPARE(profile.device, defaultDeviceId());
     QCOMPARE(profile.id, firstId);
     QCOMPARE(profile.name, QStringLiteral("Example"));
     QCOMPARE(profile.revision, 0);
@@ -116,7 +117,7 @@ void ProfileTest::bothLayersStartBlank()
     QVERIFY(validateProfile(profile));
     for (const auto &layer : profile.layers) {
         QCOMPARE(layer.size(), 28);
-        for (const auto &control : demoControls()) {
+        for (const auto &control : tartarusV2Spec().controls) {
             QVERIFY(layer.contains(control.id));
             QVERIFY(layer.value(control.id).label.isEmpty());
             QVERIFY(layer.value(control.id).chord.isEmpty());
@@ -225,11 +226,23 @@ void ProfileTest::rejectsMalformedSchema_data()
     QTest::addColumn<QJsonObject>("object");
     const auto valid = profileToJson(makeBlankProfile(firstId, QStringLiteral("Example")));
     auto object = valid;
-    object.insert(QStringLiteral("version"), 2);
+    object.insert(QStringLiteral("version"), 1);
+    QTest::newRow("legacy version 1") << object;
+    object = valid;
+    object.insert(QStringLiteral("version"), 3);
     QTest::newRow("unknown version") << object;
     object = valid;
-    object.insert(QStringLiteral("version"), QStringLiteral("1"));
+    object.insert(QStringLiteral("version"), QStringLiteral("2"));
     QTest::newRow("version string") << object;
+    object = valid;
+    object.remove(QStringLiteral("device"));
+    QTest::newRow("missing device") << object;
+    object = valid;
+    object.insert(QStringLiteral("device"), QStringLiteral("unknown-pad"));
+    QTest::newRow("unknown device") << object;
+    object = valid;
+    object.insert(QStringLiteral("device"), 42);
+    QTest::newRow("non-string device") << object;
     object = valid;
     object.insert(QStringLiteral("revision"), 1.25);
     QTest::newRow("fractional revision") << object;

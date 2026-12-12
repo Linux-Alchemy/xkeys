@@ -18,8 +18,10 @@ int main(int argc, char **argv)
         return std::any_of(argv + 1, argv + argc,
                            [value](const char *argument) { return value == argument; });
     };
-    const bool launch = hasArgument("--demo") && !hasArgument("--help") && !hasArgument("-h") &&
-                        !hasArgument("--help-all");
+    const bool wantsDemo = hasArgument("--demo");
+    const bool wantsHardwareTest = hasArgument("--hardware-test");
+    const bool launch = (wantsDemo != wantsHardwareTest) && !hasArgument("--help") &&
+                        !hasArgument("-h") && !hasArgument("--help-all");
     std::unique_ptr<QCoreApplication> app;
     if (launch) {
         app = std::make_unique<QGuiApplication>(argc, argv);
@@ -30,24 +32,29 @@ int main(int argc, char **argv)
     QTextStream diagnostic(stderr);
 
     QCommandLineParser parser;
-    parser.setApplicationDescription(QStringLiteral("Synthetic xkeys demo editor"));
+    parser.setApplicationDescription(QStringLiteral("xkeys demo and physical Test editor"));
     parser.addHelpOption();
     const QCommandLineOption demo(QStringLiteral("demo"),
                                   QStringLiteral("Open the synthetic demo."));
+    const QCommandLineOption hardwareTest(
+        QStringLiteral("hardware-test"),
+        QStringLiteral("Open the physical Tartarus Test editor (no output injection)."));
     const QCommandLineOption socket(QStringLiteral("socket"),
                                     QStringLiteral("Use a private absolute socket path."),
                                     QStringLiteral("path"));
     const QCommandLineOption profilesDir(QStringLiteral("profiles-dir"),
-                                         QStringLiteral("Use an absolute demo profiles directory."),
+                                         QStringLiteral("Use an absolute profiles directory."),
                                          QStringLiteral("path"));
     const QCommandLineOption recording(
         QStringLiteral("recording"),
         QStringLiteral("Enable explicit keyboard recording in a Hyprland Wayland session."));
-    parser.addOptions({demo, socket, profilesDir, recording});
+    parser.addOptions({demo, hardwareTest, socket, profilesDir, recording});
     parser.process(*app);
 
-    if (!launch || !parser.isSet(demo) || !parser.positionalArguments().isEmpty()) {
-        diagnostic << "xkeys requires --demo. Use --help for usage." << Qt::endl;
+    const bool demoMode = parser.isSet(demo);
+    const bool physicalMode = parser.isSet(hardwareTest);
+    if (!launch || (demoMode == physicalMode) || !parser.positionalArguments().isEmpty()) {
+        diagnostic << "xkeys requires --demo or --hardware-test. Use --help for usage." << Qt::endl;
         return 2;
     }
     if (parser.isSet(socket) && parser.value(socket).isEmpty()) {
@@ -57,14 +64,17 @@ int main(int argc, char **argv)
 
     if (parser.isSet(profilesDir)) {
         QString error;
-        if (parser.value(profilesDir).isEmpty() ||
-            xkeys::ipc::demoProfilesDir(parser.value(profilesDir), {}, error).isEmpty()) {
+        const QString resolved =
+            physicalMode ? xkeys::ipc::serviceProfilesDir(parser.value(profilesDir), {}, error)
+                         : xkeys::ipc::demoProfilesDir(parser.value(profilesDir), {}, error);
+        if (parser.value(profilesDir).isEmpty() || resolved.isEmpty()) {
             diagnostic << "--profiles-dir requires an absolute path." << Qt::endl;
             return 2;
         }
     }
 
-    QGuiApplication::setDesktopFileName(QStringLiteral("xkeys-demo"));
+    QGuiApplication::setDesktopFileName(physicalMode ? QStringLiteral("xkeys-test")
+                                                     : QStringLiteral("xkeys-demo"));
 
     xkeys::Controller controller(xkeys::makeCaptureBackend(parser.isSet(recording)),
                                  xkeys::makeShortcutContext());
@@ -75,6 +85,10 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    controller.startDemo(parser.value(socket), parser.value(profilesDir));
+    if (physicalMode) {
+        controller.startHardwareTest(parser.value(socket), parser.value(profilesDir));
+    } else {
+        controller.startDemo(parser.value(socket), parser.value(profilesDir));
+    }
     return QCoreApplication::exec();
 }

@@ -1,8 +1,10 @@
 #include "keyboard_inventory.h"
 
+#include "evdev_group.h"
+
 #include <QCryptographicHash>
 #include <QDataStream>
-#include <QFile>
+#include <QIODevice>
 #include <QMap>
 #include <QSet>
 
@@ -11,54 +13,18 @@
 #include <libevdev/libevdev.h>
 #include <libudev.h>
 #include <linux/input-event-codes.h>
-#include <memory>
-#include <sys/stat.h>
-#include <unistd.h>
 
 namespace xkeys::keyboard
 {
 namespace
 {
-constexpr qsizetype maxNodes = 128;
+using namespace linux_input;
+
 constexpr qsizetype maxGroupNodes = 16;
 constexpr int wordBits = sizeof(unsigned long) * CHAR_BIT;
-using Udev = std::unique_ptr<udev, decltype(&udev_unref)>;
-using Enumeration = std::unique_ptr<udev_enumerate, decltype(&udev_enumerate_unref)>;
-using Device = std::unique_ptr<udev_device, decltype(&udev_device_unref)>;
-
-QString text(const char *value) { return QString::fromUtf8(value); }
-
-bool eventName(QStringView name)
-{
-    return name.startsWith(u"event") && name.size() > 5 &&
-           std::ranges::all_of(name.sliced(5), [](QChar character) {
-               return character >= u'0' && character <= u'9';
-           });
-}
-
-bool eventPath(const QString &path)
-{
-    return path.startsWith(QStringLiteral("/dev/input/")) &&
-           eventName(QStringView(path).sliced(11));
-}
-
-std::optional<QList<unsigned long>> keyBitmap(const QString &raw)
-{
-    const auto words = raw.split(u' ', Qt::SkipEmptyParts);
-    if (words.isEmpty() || words.size() > (KEY_CNT + wordBits - 1) / wordBits) {
-        return std::nullopt;
-    }
-    QList<unsigned long> bits;
-    for (auto word = words.crbegin(); word != words.crend(); ++word) {
-        bool valid = false;
-        const auto value = word->toULong(&valid, 16);
-        if (!valid) {
-            return std::nullopt;
-        }
-        bits.append(value);
-    }
-    return bits;
-}
+constexpr int keychronVendor = 0x3434;
+constexpr int q1MaxWired = 0x0810;
+constexpr int keychronLink = 0xd030;
 
 bool keyPresent(const QList<unsigned long> &bits, int code)
 {
@@ -79,54 +45,43 @@ bool keyboardBearing(const QList<unsigned long> &bits)
     return false;
 }
 
-bool usbIdentity(const QString &id)
-{
-    return id.startsWith(QStringLiteral("/sys/devices/")) &&
-           !id.startsWith(QStringLiteral("/sys/devices/virtual/"));
-}
-
 Interface inspect(udev_device *node, udev_device *usb)
 {
     Interface result;
-    result.parentId = text(udev_device_get_syspath(usb));
-    result.product = text(udev_device_get_sysattr_value(usb, "product")).trimmed();
-    result.serial = text(udev_device_get_sysattr_value(usb, "serial"));
-    result.path = text(udev_device_get_devnode(node));
-    result.syspath = text(udev_device_get_syspath(node));
+    result.parentId = utf8Text(udev_device_get_syspath(usb));
+    result.product = utf8Text(udev_device_get_sysattr_value(usb, "product")).trimmed();
+    result.serial = utf8Text(udev_device_get_sysattr_value(usb, "serial"));
+    result.path = utf8Text(udev_device_get_devnode(node));
+    result.syspath = utf8Text(udev_device_get_syspath(node));
     result.deviceNumber = static_cast<quint64>(udev_device_get_devnum(node));
 
-    bool vendorValid = false;
-    bool productValid = false;
-    result.vendor = text(udev_device_get_sysattr_value(usb, "idVendor")).toUShort(&vendorValid, 16);
-    result.productId =
-        text(udev_device_get_sysattr_value(usb, "idProduct")).toUShort(&productValid, 16);
+    const int vendor = hexSysattr(usb, "idVendor");
+    const int productId = hexSysattr(usb, "idProduct");
+    const bool idsValid = vendor >= 0 && vendor <= 0xffff && productId >= 0 && productId <= 0xffff;
+    result.vendor = idsValid ? vendor : 0;
+    result.productId = idsValid ? productId : 0;
+
     auto *input = udev_device_get_parent_with_subsystem_devtype(node, "input", nullptr);
     result.capabilities =
-        input ? text(udev_device_get_sysattr_value(input, "capabilities/key")) : QString{};
-    const auto bits = keyBitmap(result.capabilities);
+        input ? utf8Text(udev_device_get_sysattr_value(input, "capabilities/key")) : QString{};
+    const auto bits = parseCapabilityWords(result.capabilities, KEY_CNT);
     if (bits) {
         result.keyboard = keyboardBearing(*bits);
         result.typing =
             keyPresent(*bits, KEY_A) && keyPresent(*bits, KEY_Z) && keyPresent(*bits, KEY_ENTER);
     }
     if (input) {
-        result.name = text(udev_device_get_sysattr_value(input, "name")).trimmed();
+        result.name = utf8Text(udev_device_get_sysattr_value(input, "name")).trimmed();
     }
 
-    const QByteArray path = QFile::encodeName(result.path);
-    struct stat info{};
-    const bool characterDevice = eventPath(result.path) && lstat(path.constData(), &info) == 0 &&
-                                 S_ISCHR(info.st_mode) &&
-                                 static_cast<quint64>(info.st_rdev) == result.deviceNumber;
-    if (characterDevice) {
-        result.filesystemDevice = static_cast<quint64>(info.st_dev);
-        result.inode = static_cast<quint64>(info.st_ino);
-        result.ctimeSeconds = info.st_ctim.tv_sec;
-        result.ctimeNanoseconds = info.st_ctim.tv_nsec;
-    }
-    result.complete = usbIdentity(result.parentId) && vendorValid && productValid && input &&
-                      bits && characterDevice && (!result.keyboard || !result.name.isEmpty());
-    result.readable = characterDevice && access(path.constData(), R_OK) == 0;
+    const auto charInfo = inspectCharDevice(result.path, result.deviceNumber);
+    result.filesystemDevice = charInfo.filesystemDevice;
+    result.inode = charInfo.inode;
+    result.ctimeSeconds = charInfo.ctimeSeconds;
+    result.ctimeNanoseconds = charInfo.ctimeNanoseconds;
+    result.complete = isPhysicalUsbParent(result.parentId) && idsValid && input && bits &&
+                      charInfo.valid && (!result.keyboard || !result.name.isEmpty());
+    result.readable = charInfo.readable;
     return result;
 }
 
@@ -161,7 +116,7 @@ Group makeGroup(const QString &id, const QString &name, const QList<Interface> &
     QMap<QString, std::pair<int, int>> parentDevices;
     for (const auto &interface : nodes) {
         const auto identity = std::pair{interface.vendor, interface.productId};
-        if (!interface.complete || !eventPath(interface.path) ||
+        if (!interface.complete || !isEventPath(interface.path) ||
             !interface.syspath.startsWith(interface.parentId + u'/') ||
             paths.contains(interface.path) || deviceNumbers.contains(interface.deviceNumber) ||
             parentDevices.value(interface.parentId, identity) != identity) {
@@ -201,10 +156,6 @@ Group makeGroup(const QString &id, const QString &name, const QList<Interface> &
     return group;
 }
 
-constexpr int keychronVendor = 0x3434;
-constexpr int q1MaxWired = 0x0810;
-constexpr int keychronLink = 0xd030;
-
 bool q1MaxRoute(const Interface &interface)
 {
     return interface.vendor == keychronVendor &&
@@ -226,7 +177,7 @@ bool Interface::sameIdentity(const Interface &other) const
 Result<QList<Group>> groupInterfaces(const QList<Interface> &interfaces)
 {
     using Groups = Result<QList<Group>>;
-    if (interfaces.size() > maxNodes) {
+    if (interfaces.size() > maxInputNodes) {
         return Groups::failure(
             ErrorCode::Invalid,
             QStringLiteral("Too many input interfaces to identify a keyboard safely."));
@@ -234,7 +185,7 @@ Result<QList<Group>> groupInterfaces(const QList<Interface> &interfaces)
 
     QMap<QString, QList<Interface>> usbGroups;
     for (const auto &interface : interfaces) {
-        if (usbIdentity(interface.parentId) &&
+        if (isPhysicalUsbParent(interface.parentId) &&
             !(interface.vendor == 0x1532 && interface.productId == 0x022b)) {
             usbGroups[interface.parentId].append(interface);
         }
@@ -291,44 +242,12 @@ Result<QList<Group>> groupInterfaces(const QList<Interface> &interfaces)
 Result<QList<Group>> discoverGroups()
 {
     using Groups = Result<QList<Group>>;
-    const Udev udevContext(udev_new(), udev_unref);
-    if (!udevContext) {
-        return Groups::failure(ErrorCode::Io,
-                               QStringLiteral("Cannot initialize input metadata discovery."));
-    }
-    const Enumeration enumeration(udev_enumerate_new(udevContext.get()), udev_enumerate_unref);
-    if (!enumeration || udev_enumerate_add_match_subsystem(enumeration.get(), "input") < 0 ||
-        udev_enumerate_scan_devices(enumeration.get()) < 0) {
-        return Groups::failure(ErrorCode::Io,
-                               QStringLiteral("Cannot enumerate Linux input metadata."));
-    }
-
-    qsizetype count = 0;
     QList<Interface> interfaces;
-    for (auto *entry = udev_enumerate_get_list_entry(enumeration.get()); entry;
-         entry = udev_list_entry_get_next(entry)) {
-        const char *syspath = udev_list_entry_get_name(entry);
-        const QString path = text(syspath);
-        if (!eventName(QStringView(path).sliced(path.lastIndexOf(u'/') + 1))) {
-            continue;
-        }
-        if (++count > maxNodes) {
-            return Groups::failure(
-                ErrorCode::Invalid,
-                QStringLiteral("Too many input interfaces to identify a keyboard safely."));
-        }
-        const Device device(udev_device_new_from_syspath(udevContext.get(), syspath),
-                            udev_device_unref);
-        if (!device) {
-            return Groups::failure(
-                ErrorCode::Io,
-                QStringLiteral("An input device changed during discovery. Try again."));
-        }
-        auto *usb =
-            udev_device_get_parent_with_subsystem_devtype(device.get(), "usb", "usb_device");
-        if (usb) {
-            interfaces.append(inspect(device.get(), usb));
-        }
+    const auto scan = enumerateUsbInputNodes([&interfaces](udev_device *node, udev_device *usb) {
+        interfaces.append(inspect(node, usb));
+    });
+    if (!scan) {
+        return Groups::failure(scan.error().code, scan.error().message);
     }
     return groupInterfaces(interfaces);
 }

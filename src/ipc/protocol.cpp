@@ -1,5 +1,6 @@
 #include "protocol.h"
 
+#include "core/device_spec.h"
 #include "core/profile_store.h"
 #include "core/remapper.h"
 
@@ -17,8 +18,9 @@ namespace xkeys::ipc
 
 namespace
 {
-constexpr int version = 2;
+constexpr int version = 3;
 constexpr qsizetype maxIdLength = 64;
+constexpr qsizetype maxReasonLength = 512;
 constexpr qsizetype maxOutputEvents = 512;
 constexpr std::pair<Operation, QLatin1StringView> operations[] = {
     {Operation::Hello, QLatin1StringView("hello")},
@@ -34,6 +36,13 @@ constexpr std::pair<Operation, QLatin1StringView> operations[] = {
     {Operation::Edit, QLatin1StringView("edit")},
     {Operation::Input, QLatin1StringView("input")},
     {Operation::Reset, QLatin1StringView("reset")},
+    {Operation::EnterTest, QLatin1StringView("enterTest")},
+    {Operation::ResumeTest, QLatin1StringView("resumeTest")},
+};
+constexpr std::pair<EventKind, QLatin1StringView> events[] = {
+    {EventKind::TestInput, QLatin1StringView("testInput")},
+    {EventKind::StateChanged, QLatin1StringView("stateChanged")},
+    {EventKind::DeviceError, QLatin1StringView("deviceError")},
 };
 
 bool validId(const QJsonValue &value)
@@ -60,6 +69,7 @@ bool validArgs(const Request &request)
     case Operation::Profiles:
     case Operation::Deactivate:
     case Operation::Reset:
+    case Operation::ResumeTest:
         return args.isEmpty();
     case Operation::CreateProfile:
         return args.size() == 1 && name.isString();
@@ -73,6 +83,7 @@ bool validArgs(const Request &request)
         return args.size() == 3 && id.isString() && name.isString() && validRevision(expected);
     case Operation::DeleteProfile:
     case Operation::Activate:
+    case Operation::EnterTest:
         return args.size() == 2 && id.isString() && validRevision(expected);
     case Operation::Input: {
         const auto action = args.value(QStringLiteral("action"));
@@ -232,10 +243,63 @@ bool parseReply(const QJsonObject &object, const Request &request, QString &erro
     return result.isObject();
 }
 
-bool knownControl(const ControlId &id)
+QJsonObject makeEvent(const ServerEvent &event)
 {
-    return std::ranges::find(demoControls(), id, &Control::id) != demoControls().end();
+    const auto item =
+        std::ranges::find(events, event.kind, &std::pair<EventKind, QLatin1StringView>::first);
+    QJsonObject data{{QStringLiteral("state"), snapshotToJson(event.snapshot)}};
+    if (event.kind == EventKind::TestInput && event.resolution) {
+        data.insert(QStringLiteral("resolution"), resolutionToJson(*event.resolution));
+    } else if (event.kind == EventKind::DeviceError) {
+        data.insert(QStringLiteral("error"), event.error);
+    }
+    return {{QStringLiteral("version"), version},
+            {QStringLiteral("event"), item == std::end(events) ? QString{} : QString(item->second)},
+            {QStringLiteral("data"), data}};
 }
+
+bool parseEvent(const QJsonObject &object, ServerEvent &event)
+{
+    event = {};
+    if (object.size() != 3 || object.value(QStringLiteral("version")) != version) {
+        return false;
+    }
+    const auto name = object.value(QStringLiteral("event"));
+    const auto item =
+        std::ranges::find_if(events, [&name](const auto &entry) { return name == entry.second; });
+    const auto dataValue = object.value(QStringLiteral("data"));
+    if (item == std::end(events) || !dataValue.isObject()) {
+        return false;
+    }
+    const QJsonObject data = dataValue.toObject();
+    const auto parsedState = snapshotFromJson(data.value(QStringLiteral("state")).toObject());
+    if (!parsedState) {
+        return false;
+    }
+    event.kind = item->first;
+    event.snapshot = *parsedState;
+    switch (event.kind) {
+    case EventKind::StateChanged:
+        return data.size() == 1;
+    case EventKind::TestInput:
+        if (data.size() != 2 || event.snapshot.mode != Mode::Test) {
+            return false;
+        }
+        event.resolution = resolutionFromJson(data.value(QStringLiteral("resolution")).toObject());
+        return event.resolution.has_value();
+    case EventKind::DeviceError: {
+        const auto errorValue = data.value(QStringLiteral("error"));
+        if (data.size() != 2 || !errorValue.isString()) {
+            return false;
+        }
+        event.error = errorValue.toString();
+        return !event.error.trimmed().isEmpty() && event.error.size() <= maxReasonLength;
+    }
+    }
+    return false;
+}
+
+bool knownControl(const ControlId &id) { return xkeys::knownControl(defaultDeviceId(), id); }
 
 QString modeName(Mode mode)
 {
@@ -246,6 +310,12 @@ QString modeName(Mode mode)
         return QStringLiteral("Edit");
     case Mode::Active:
         return QStringLiteral("Active");
+    case Mode::Test:
+        return QStringLiteral("Test");
+    case Mode::Suppressed:
+        return QStringLiteral("Suppressed");
+    case Mode::Fault:
+        return QStringLiteral("Fault");
     }
     return {};
 }
@@ -258,15 +328,20 @@ QJsonObject snapshotToJson(const Snapshot &snapshot)
             QJsonObject{{QStringLiteral("code"), event.code},
                         {QStringLiteral("transition"), transitionName(event.transition)}});
     }
-    return {{QStringLiteral("mode"), modeName(snapshot.mode)},
-            {QStringLiteral("activeId"), snapshot.activeId},
-            {QStringLiteral("activeName"), snapshot.activeName},
-            {QStringLiteral("activeRevision"), snapshot.activeRevision},
-            {QStringLiteral("editProfileId"), snapshot.editProfileId},
-            {QStringLiteral("activeLayer"), snapshot.activeLayer},
-            {QStringLiteral("heldControls"), QJsonArray::fromStringList(snapshot.heldControls)},
-            {QStringLiteral("ownedKeys"), keysToJson(snapshot.ownedKeys)},
-            {QStringLiteral("output"), output}};
+    QJsonObject object{
+        {QStringLiteral("mode"), modeName(snapshot.mode)},
+        {QStringLiteral("activeId"), snapshot.activeId},
+        {QStringLiteral("activeName"), snapshot.activeName},
+        {QStringLiteral("activeRevision"), snapshot.activeRevision},
+        {QStringLiteral("editProfileId"), snapshot.editProfileId},
+        {QStringLiteral("activeLayer"), snapshot.activeLayer},
+        {QStringLiteral("heldControls"), QJsonArray::fromStringList(snapshot.heldControls)},
+        {QStringLiteral("ownedKeys"), keysToJson(snapshot.ownedKeys)},
+        {QStringLiteral("output"), output}};
+    if (!snapshot.reason.isEmpty()) {
+        object.insert(QStringLiteral("reason"), snapshot.reason);
+    }
+    return object;
 }
 
 std::optional<Snapshot> snapshotFromJson(const QJsonObject &object)
@@ -280,23 +355,46 @@ std::optional<Snapshot> snapshotFromJson(const QJsonObject &object)
     const auto held = object.value(QStringLiteral("heldControls"));
     const auto keys = keysFromJson(object.value(QStringLiteral("ownedKeys")));
     const auto output = object.value(QStringLiteral("output"));
-    if (object.size() != 9 || !id.isString() || !name.isString() || !validRevision(revision) ||
-        !editId.isString() || (layer != 1 && layer != 2) || !held.isArray() || !keys ||
-        !output.isArray() || output.toArray().size() > maxOutputEvents) {
+    const bool hasReason = object.contains(QStringLiteral("reason"));
+    const auto reason = object.value(QStringLiteral("reason"));
+    const qsizetype expectedSize = hasReason ? 10 : 9;
+    if (object.size() != expectedSize || !id.isString() || !name.isString() ||
+        !validRevision(revision) || !editId.isString() || (layer != 1 && layer != 2) ||
+        !held.isArray() || !keys || !output.isArray() ||
+        output.toArray().size() > maxOutputEvents) {
+        return std::nullopt;
+    }
+    if (hasReason && (!reason.isString() || reason.toString().trimmed().isEmpty() ||
+                      reason.toString().size() > maxReasonLength)) {
         return std::nullopt;
     }
 
-    Snapshot result;
-    if (mode == modeName(Mode::Active)) {
-        result.mode = Mode::Active;
+    auto validActiveIdentity = [&] {
         auto profile = makeBlankProfile(id.toString(), name.toString());
         profile.revision = revision.toInteger();
-        if (profile.revision == 0 || !validateProfile(profile) || !editId.toString().isEmpty()) {
+        return profile.revision > 0 && static_cast<bool>(validateProfile(profile));
+    };
+    auto emptyActiveIdentity = [&] {
+        return id.toString().isEmpty() && name.toString().isEmpty() && revision == 0;
+    };
+
+    Snapshot result;
+    if (mode == modeName(Mode::Active) || mode == modeName(Mode::Test)) {
+        result.mode = mode == modeName(Mode::Active) ? Mode::Active : Mode::Test;
+        if (!validActiveIdentity() || !editId.toString().isEmpty()) {
+            return std::nullopt;
+        }
+    } else if (mode == modeName(Mode::Suppressed) || mode == modeName(Mode::Fault)) {
+        result.mode = mode == modeName(Mode::Suppressed) ? Mode::Suppressed : Mode::Fault;
+        const bool identityOk = result.mode == Mode::Suppressed
+                                    ? validActiveIdentity()
+                                    : (validActiveIdentity() || emptyActiveIdentity());
+        if (!identityOk || !editId.toString().isEmpty() || layer != 1 ||
+            !held.toArray().isEmpty() || !keys->isEmpty() || !output.toArray().isEmpty()) {
             return std::nullopt;
         }
     } else {
-        if (!id.toString().isEmpty() || !name.toString().isEmpty() || revision != 0 || layer != 1 ||
-            !held.toArray().isEmpty() || !keys->isEmpty()) {
+        if (!emptyActiveIdentity() || layer != 1 || !held.toArray().isEmpty() || !keys->isEmpty()) {
             return std::nullopt;
         }
         if (mode == modeName(Mode::Edit)) {
@@ -315,16 +413,20 @@ std::optional<Snapshot> snapshotFromJson(const QJsonObject &object)
     result.activeRevision = revision.toInteger();
     result.editProfileId = editId.toString();
     result.activeLayer = layer.toInt();
+    result.reason = hasReason ? reason.toString() : QString{};
+    const auto &spec = tartarusV2Spec();
     const auto heldArray = held.toArray();
     for (const auto item : heldArray) {
-        const auto control = item.toString();
-        if (!knownControl(control) || result.heldControls.contains(control) ||
-            control == QStringLiteral("wheelUp") || control == QStringLiteral("wheelDown")) {
+        const auto controlId = item.toString();
+        const auto *control = findControl(spec, controlId);
+        if (!control || result.heldControls.contains(controlId) ||
+            control->kind == ControlKind::Impulse) {
             return std::nullopt;
         }
-        result.heldControls.append(control);
+        result.heldControls.append(controlId);
     }
-    if ((result.activeLayer == 2 && !result.heldControls.contains(QStringLiteral("thumb"))) ||
+    if ((result.activeLayer == 2 &&
+         (spec.layerControl.isEmpty() || !result.heldControls.contains(spec.layerControl))) ||
         (result.heldControls.isEmpty() && !keys->isEmpty())) {
         return std::nullopt;
     }
@@ -338,7 +440,7 @@ std::optional<Snapshot> snapshotFromJson(const QJsonObject &object)
         const bool down = transition == transitionName(KeyTransition::Down);
         if (event.size() != 2 || code == -1 ||
             (!down && transition != transitionName(KeyTransition::Up)) ||
-            (down && result.mode != Mode::Active)) {
+            (down && result.mode != Mode::Active && result.mode != Mode::Test)) {
             return std::nullopt;
         }
         result.output.append({code, down ? KeyTransition::Down : KeyTransition::Up});
@@ -383,9 +485,10 @@ std::optional<Resolution> resolutionFromJson(const QJsonObject &object)
         keys->size() > 16 || !blank.isBool() || !layerControl.isBool()) {
         return std::nullopt;
     }
+    const auto &spec = tartarusV2Spec();
     if (layerControl.toBool()) {
-        if (control != QStringLiteral("thumb") || blank.toBool() || !keys->isEmpty() ||
-            label != QStringLiteral("Layer %1").arg(layer.toInt())) {
+        if (spec.layerControl.isEmpty() || control != spec.layerControl || blank.toBool() ||
+            !keys->isEmpty() || label != QStringLiteral("Layer %1").arg(layer.toInt())) {
             return std::nullopt;
         }
     } else if (blank.toBool() != keys->isEmpty() || label != chordLabel(*keys)) {
@@ -399,6 +502,7 @@ std::optional<Resolution> resolutionFromJson(const QJsonObject &object)
 QJsonObject metadataToJson(const Profile &profile)
 {
     return {{QStringLiteral("id"), profile.id},
+            {QStringLiteral("device"), profile.device},
             {QStringLiteral("name"), profile.name},
             {QStringLiteral("revision"), profile.revision},
             {QStringLiteral("thumbLayer"), profile.thumbLayer}};
@@ -407,12 +511,14 @@ QJsonObject metadataToJson(const Profile &profile)
 bool validMetadata(const QJsonObject &object)
 {
     const auto revision = object.value(QStringLiteral("revision")).toInteger(-1);
-    if (object.size() != 4 || revision <= 0 ||
+    const auto device = object.value(QStringLiteral("device"));
+    if (object.size() != 5 || !device.isString() || revision <= 0 ||
         !object.value(QStringLiteral("thumbLayer")).isBool()) {
         return false;
     }
-    auto profile = makeBlankProfile(object.value(QStringLiteral("id")).toString(),
-                                    object.value(QStringLiteral("name")).toString());
+    auto profile =
+        makeBlankProfile(object.value(QStringLiteral("id")).toString(),
+                         object.value(QStringLiteral("name")).toString(), device.toString());
     profile.revision = revision;
     return static_cast<bool>(validateProfile(profile));
 }

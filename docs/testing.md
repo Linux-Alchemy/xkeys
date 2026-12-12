@@ -1,7 +1,61 @@
 # Recording checkpoint
 
 The current editor supports real keyboard recording on both layers and simulated pad
-output. The physical Tartarus is not acquired or remapped by this build.
+output. The editor does not acquire or remap the physical Tartarus. The separate
+[supervised pad trial](pad-trial.md) provides explicit, bounded raw capture for
+establishing the physical control map.
+
+## Phase 3 metadata preflight
+
+Build and run the metadata-only tool from a normal desktop terminal:
+
+```sh
+cmake --preset dev
+cmake --build --preset dev --target xkeys-device-report xkeys_device_identity_test
+ctest --test-dir build/dev -L device-identity --output-on-failure --no-tests=error
+build/dev/bin/xkeys-device-report
+```
+
+The report enumerates only Tartarus V2 USB input metadata. It never opens an
+event descriptor, grabs a device, stops input-remapper or generates output.
+`identityVerified: true` means exactly one complete, accessible three-interface
+group matches the observed USB roles and capability requirements. `captureReady`
+is always false: metadata preflight does not acquire the pad. The separate trial
+command handles physical acquisition; the observed button-source matrix is pending.
+Exit 1 means absent, incomplete, inaccessible or ambiguous hardware; exit 2 means
+invalid command-line arguments. A sandbox may expose sysfs but hide `/dev/input`;
+run the report in the desktop session for host access checks. Treat the output as
+local diagnostic evidence because it includes machine USB paths.
+
+[ADR 0006](decisions/0006-tartarus-access.md) records the approved physical Test access
+policy. During the supervised trial, record each numbered key, thumb control, D-pad cardinal and diagonal,
+wheel click and both wheel directions with OpenRazer running. Record source
+interface, event code, press/release pairing and normal/high-resolution wheel
+relationships. Repeat after reconnect. Do not infer mappings from metadata success.
+
+## Phase 3 graphical Test mode (physical pad, no output injection)
+
+After stopping only the Tartarus preset in `input-remapper` (recording the exact restore command first), launch the physical Test editor from a normal desktop terminal:
+
+```sh
+build/dev/bin/xkeys --hardware-test --recording
+```
+
+This connects to (or starts) `xkeysd --hardware-test` on `$XDG_RUNTIME_DIR/xkeys/service.sock` using same-UID `SO_PEERCRED` peer verification and stores profiles under `$XDG_CONFIG_HOME/xkeys/profiles`. It never opens `/dev/uinput` or emits virtual keyboard shortcuts, and `--demo` stays completely isolated on its own socket.
+
+### Physical control matrix
+
+1. **Create or select a profile** (optionally record Layer 1 and Layer 2 bindings and enable **Hold thumb for Layer 2**). Confirm selecting or saving never acquires the pad.
+2. **Click Test:** verify the banner reads `Testing: <profile> · Layer 1 · Output off`.
+3. **Neutral-viewer suppression check:** focus a neutral text editor or terminal, then press keys 01–19, thumb, paddle, all 4 D-pad cardinals and diagonals, and wheel click. Confirm **zero** factory characters or actions reach the focused window.
+4. **Highlights & popup:** confirm each pressed control highlights on the keypad map and `TestPopup` shows the resolved shortcut on bound keys and **Blank** on unassigned keys. Hold the **Thumb** button and press a Layer 2 bound key and a blank Layer 2 key; verify Layer 2 resolution and latched release order.
+5. **Client-disconnect suppression:** close the editor window while in **Test** (leaving `xkeysd --hardware-test` running). Press a pad key while focused on a neutral text window and confirm factory input stays **suppressed**. Reopen `build/dev/bin/xkeys --hardware-test --recording`, confirm the banner reads `Suppressed`, and click **Resume Test** (requires all pad controls released) or **Deactivate**.
+6. **Unplug & reconnect:** while in **Test**, unplug the Tartarus V2 and verify the UI transitions honestly to `Fault`. Reconnect the pad (rechecking `input-remapper` autoload did not grab it); once all controls are released, confirm **Test** resumes cleanly and the same controls still highlight.
+7. **Deactivate & handoff:** click **Deactivate** and confirm the banner reports factory behaviour has returned, then stop the service (`Stop service` or `build/dev/bin/xkeysd --hardware-test --stop`) and restore any prior `input-remapper` preset.
+
+*Hardware note (scroll wheel):* `decodeControl` maps interface 2 `EV_REL` `REL_WHEEL` (`> 0` / `< 0`) and ignores parallel `REL_WHEEL_HI_RES` (`11`) with no speculative chatter filtering. Leaving `wheelUp` / `wheelDown` blank suppresses stray factory scroll on worn encoders.
+
+*Process-death boundary:* killing `xkeysd --hardware-test` releases OS `EVIOCGRAB` descriptors and returns the pad to factory input; fail-silent behaviour cannot be promised after service death.
 
 ## Start the recording-enabled editor
 

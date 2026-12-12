@@ -327,7 +327,7 @@ void CaptureTest::inventoryRejectsIncompleteOrChangedGroups()
         oversized.append(interface(usb, index, true, false));
     }
     assertUnavailable(oversized);
-    QVERIFY(!groupInterfaces(QList<Interface>(129, keyboard)));
+    QVERIFY(!groupInterfaces(QList<Interface>(257, keyboard)));
 }
 
 void CaptureTest::aggregatesKeychronRoutesAndDetectsChanges()

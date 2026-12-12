@@ -230,6 +230,7 @@ Rectangle {
                 objectName: "useConflictBindingButton"
                 Layout.fillWidth: true
                 visible: root.conflictDecision
+                enabled: root.controller.canAcknowledgeConflict
                 text: qsTr("Use binding anyway")
                 onClicked: {
                     root.controller.setConflictAcknowledged(true);
