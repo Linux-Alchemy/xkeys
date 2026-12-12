@@ -4,6 +4,8 @@
 
 #include <QElapsedTimer>
 #include <QJsonDocument>
+#include <QSocketNotifier>
+#include <QTimer>
 
 #include <algorithm>
 #include <array>
@@ -243,6 +245,419 @@ class LinuxIo final : public Io
     bool m_pollDevices = true;
 };
 
+class LinuxTartarusBackend final : public TartarusBackend
+{
+  public:
+    ~LinuxTartarusBackend() override
+    {
+        for (auto &handle : m_handles) {
+            handle.close();
+        }
+    }
+
+    Result<TartarusDescriptor> discover() override
+    {
+        using Discovered = Result<TartarusDescriptor>;
+        if (!isRegularUser()) {
+            return Discovered::failure(
+                ErrorCode::Io,
+                QStringLiteral("Run the physical Test service as the normal desktop user."));
+        }
+        const auto inventory = inventoryTartarus();
+        if (!inventory) {
+            return Discovered::failure(inventory.error().code, inventory.error().message);
+        }
+        const auto found = discoverTartarus(inventory.value());
+        if (!found) {
+            return found;
+        }
+        m_handles.resize(static_cast<std::size_t>(found.value().interfaces.size()));
+        return found;
+    }
+
+    Result<int> open(int source, const InterfaceDescriptor &expected) override
+    {
+        using Opened = Result<int>;
+        if (source < 0 || static_cast<std::size_t>(source) >= m_handles.size()) {
+            return Opened::failure(ErrorCode::Invalid, changed().error().message);
+        }
+        auto &handle = m_handles.at(static_cast<std::size_t>(source));
+        const auto opened = handle.open(
+            toIdentity(expected),
+            QStringLiteral("Cannot open Tartarus interface %1 with current user permissions.")
+                .arg(expected.interfaceNumber),
+            changed().error().message);
+        if (!opened) {
+            return Opened::failure(opened.error().code, opened.error().message);
+        }
+        if (!capabilitiesMatch(handle.device(), expected)) {
+            handle.close();
+            return Opened::failure(ErrorCode::Invalid, changed().error().message);
+        }
+        return Opened::success(handle.fd());
+    }
+
+    Result<void> grab(int source, int interfaceNumber) override
+    {
+        if (source < 0 || static_cast<std::size_t>(source) >= m_handles.size()) {
+            return changed();
+        }
+        return m_handles.at(static_cast<std::size_t>(source))
+            .grab(QStringLiteral("Tartarus interface %1 is already grabbed. Stop this pad's "
+                                 "input-remapper preset explicitly, then retry.")
+                      .arg(interfaceNumber),
+                  QStringLiteral("Cannot acquire Tartarus interface %1.").arg(interfaceNumber));
+    }
+
+    Result<void> validate(const TartarusDescriptor &expected) override
+    {
+        const auto inventory = inventoryTartarus();
+        if (!inventory) {
+            return Result<void>::failure(inventory.error().code, inventory.error().message);
+        }
+        const auto current = discoverTartarus(inventory.value());
+        if (!current || current.value().usbParent != expected.usbParent ||
+            current.value().interfaces != expected.interfaces ||
+            static_cast<std::size_t>(expected.interfaces.size()) != m_handles.size()) {
+            return changed();
+        }
+        for (qsizetype index = 0; index < expected.interfaces.size(); ++index) {
+            if (!m_handles.at(static_cast<std::size_t>(index))
+                     .matches(toIdentity(expected.interfaces[index]))) {
+                return changed();
+            }
+        }
+        return Result<void>::success();
+    }
+
+    Result<bool> neutral(int source) override
+    {
+        if (source < 0 || static_cast<std::size_t>(source) >= m_handles.size()) {
+            return Result<bool>::failure(ErrorCode::Io, QStringLiteral("Tartarus is not open."));
+        }
+        return m_handles.at(static_cast<std::size_t>(source))
+            .neutral(
+                true, QStringLiteral("Cannot check held Tartarus controls."),
+                QStringLiteral("Tartarus disconnected. Reconnect it and release all controls."));
+    }
+
+    Result<std::optional<InputEvent>> read(int source) override
+    {
+        using Read = Result<std::optional<InputEvent>>;
+        if (source < 0 || static_cast<std::size_t>(source) >= m_handles.size()) {
+            return Read::failure(ErrorCode::Io, QStringLiteral("Tartarus is not open."));
+        }
+        auto &handle = m_handles.at(static_cast<std::size_t>(source));
+        for (int step = 0; step < maxSyncSteps; ++step) {
+            input_event event{};
+            const auto status = handle.nextEvent(
+                event,
+                QStringLiteral("Tartarus disconnected. Reconnect it and release all controls."));
+            if (!status) {
+                return Read::failure(status.error().code, status.error().message);
+            }
+            switch (status.value()) {
+            case ReadStatus::Empty:
+                return Read::success(std::nullopt);
+            case ReadStatus::Ignored:
+                continue;
+            case ReadStatus::SyncDropped:
+                return Read::failure(
+                    ErrorCode::Io,
+                    QStringLiteral(
+                        "Tartarus events were dropped. Release all controls to resynchronize."));
+            case ReadStatus::Disconnected:
+                return Read::failure(
+                    ErrorCode::Io,
+                    QStringLiteral(
+                        "Tartarus disconnected. Reconnect it and release all controls."));
+            case ReadStatus::Event:
+                return Read::success(InputEvent{event.type, event.code, event.value});
+            }
+        }
+        return Read::failure(ErrorCode::Io, QStringLiteral("Tartarus input queue did not settle."));
+    }
+
+    void close(int source) override
+    {
+        if (source >= 0 && static_cast<std::size_t>(source) < m_handles.size()) {
+            m_handles.at(static_cast<std::size_t>(source)).close();
+        }
+    }
+
+  private:
+    std::vector<EvdevHandle> m_handles;
+};
+
+class TartarusDevicePort final : public DevicePort
+{
+  public:
+    explicit TartarusDevicePort(std::unique_ptr<TartarusBackend> backend, QObject *parent = nullptr)
+        : DevicePort(parent), m_backend(std::move(backend))
+    {
+        m_topologyTimer.setInterval(500);
+        connect(&m_topologyTimer, &QTimer::timeout, this, &TartarusDevicePort::checkTopology);
+    }
+
+    ~TartarusDevicePort() override { release(); }
+
+    Result<void> acquire() override
+    {
+        release();
+        if (!m_backend) {
+            return Result<void>::failure(ErrorCode::Io,
+                                         QStringLiteral("No Tartarus device backend."));
+        }
+        const auto discovered = m_backend->discover();
+        if (!discovered) {
+            return Result<void>::failure(discovered.error().code, discovered.error().message);
+        }
+
+        const auto &device = discovered.value();
+        m_device = device;
+        const auto count = static_cast<int>(device.interfaces.size());
+        m_open.assign(static_cast<std::size_t>(count), false);
+        std::vector<int> fds(static_cast<std::size_t>(count), -1);
+
+        for (int index = 0; index < count; ++index) {
+            const auto opened = m_backend->open(index, device.interfaces[index]);
+            if (!opened) {
+                release();
+                return Result<void>::failure(opened.error().code, opened.error().message);
+            }
+            m_open.at(static_cast<std::size_t>(index)) = true;
+            fds.at(static_cast<std::size_t>(index)) = opened.value();
+        }
+
+        if (const auto verified = m_backend->validate(*m_device); !verified) {
+            release();
+            return verified;
+        }
+
+        for (int index = 0; index < count; ++index) {
+            const auto grabbed = m_backend->grab(index, device.interfaces[index].interfaceNumber);
+            if (!grabbed) {
+                release();
+                return grabbed;
+            }
+        }
+
+        if (const auto armed = m_backend->validate(*m_device); !armed) {
+            release();
+            return armed;
+        }
+
+        if (const auto drained = drainBeforeReady(); !drained) {
+            release();
+            return drained;
+        }
+
+        const auto neutralState = checkNeutralAll();
+        if (!neutralState) {
+            release();
+            return Result<void>::failure(neutralState.error().code, neutralState.error().message);
+        }
+        if (!neutralState.value()) {
+            release();
+            return Result<void>::failure(
+                ErrorCode::Conflict,
+                QStringLiteral("Release all Tartarus controls before entering Test mode."));
+        }
+
+        m_notifiers.reserve(static_cast<std::size_t>(count));
+        for (int index = 0; index < count; ++index) {
+            const int fd = fds.at(static_cast<std::size_t>(index));
+            if (fd >= 0) {
+                auto *notifier = new QSocketNotifier(fd, QSocketNotifier::Read, this);
+                connect(notifier, &QSocketNotifier::activated, this,
+                        [this, index] { readSource(index); });
+                m_notifiers.push_back(notifier);
+            }
+        }
+        m_topologyTimer.start();
+        return Result<void>::success();
+    }
+
+    Result<bool> verifyAndCheckNeutral() override
+    {
+        using Neutral = Result<bool>;
+        if (!isAcquired()) {
+            return Neutral::failure(ErrorCode::Io, QStringLiteral("Tartarus is not acquired."));
+        }
+        if (const auto valid = m_backend->validate(*m_device); !valid) {
+            handleDeviceLoss(valid.error().message);
+            return Neutral::failure(valid.error().code, valid.error().message);
+        }
+        const auto state = checkNeutralAll();
+        if (!state) {
+            handleDeviceLoss(state.error().message);
+            return Neutral::failure(state.error().code, state.error().message);
+        }
+        return state;
+    }
+
+    Result<void> drainPending() override
+    {
+        if (!isAcquired()) {
+            return Result<void>::failure(ErrorCode::Io,
+                                         QStringLiteral("Tartarus is not acquired."));
+        }
+        const auto count = static_cast<int>(m_device->interfaces.size());
+        for (int index = 0; index < count; ++index) {
+            bool empty = false;
+            for (int step = 0; step < maxSyncSteps; ++step) {
+                const auto event = m_backend->read(index);
+                if (!event) {
+                    handleDeviceLoss(event.error().message);
+                    return Result<void>::failure(event.error().code, event.error().message);
+                }
+                if (!event.value()) {
+                    empty = true;
+                    break;
+                }
+            }
+            if (!empty) {
+                const QString message = QStringLiteral(
+                    "Tartarus input queue did not settle. Release all controls and retry.");
+                handleDeviceLoss(message);
+                return Result<void>::failure(ErrorCode::Conflict, message);
+            }
+        }
+        return Result<void>::success();
+    }
+
+    void release() override
+    {
+        m_topologyTimer.stop();
+        // Disable and disconnect notifiers before closing fds, and defer deletion so
+        // unplug/error callbacks fired from QSocketNotifier::activated never UAF.
+        for (QSocketNotifier *notifier : m_notifiers) {
+            notifier->setEnabled(false);
+            notifier->disconnect(this);
+            notifier->deleteLater();
+        }
+        m_notifiers.clear();
+        if (m_backend) {
+            for (std::size_t index = 0; index < m_open.size(); ++index) {
+                if (m_open.at(index)) {
+                    m_backend->close(static_cast<int>(index));
+                    m_open.at(index) = false;
+                }
+            }
+        }
+        m_open.clear();
+        m_device.reset();
+    }
+
+    bool isAcquired() const override
+    {
+        return m_device.has_value() && !m_open.empty() &&
+               std::ranges::all_of(m_open, [](bool open) { return open; });
+    }
+
+  private:
+    Result<bool> checkNeutralAll() const
+    {
+        const auto count = static_cast<int>(m_device->interfaces.size());
+        for (int index = 0; index < count; ++index) {
+            const auto state = m_backend->neutral(index);
+            if (!state) {
+                return state;
+            }
+            if (!state.value()) {
+                return Result<bool>::success(false);
+            }
+        }
+        return Result<bool>::success(true);
+    }
+
+    Result<void> drainBeforeReady()
+    {
+        const auto count = static_cast<int>(m_device->interfaces.size());
+        for (int index = 0; index < count; ++index) {
+            bool empty = false;
+            for (int step = 0; step < maxSyncSteps; ++step) {
+                const auto event = m_backend->read(index);
+                if (!event) {
+                    return Result<void>::failure(event.error().code, event.error().message);
+                }
+                if (!event.value()) {
+                    empty = true;
+                    break;
+                }
+                const int type = event.value()->type;
+                if (type != EV_SYN && type != EV_MSC && type != EV_LED) {
+                    return Result<void>::failure(
+                        ErrorCode::Conflict,
+                        QStringLiteral("Input changed while preparing Test mode. Release all "
+                                       "controls and retry."));
+                }
+            }
+            if (!empty) {
+                return Result<void>::failure(
+                    ErrorCode::Conflict,
+                    QStringLiteral("Tartarus input queue did not settle. Release all controls."));
+            }
+        }
+        return Result<void>::success();
+    }
+
+    void checkTopology()
+    {
+        if (!isAcquired()) {
+            return;
+        }
+        if (const auto valid = m_backend->validate(*m_device); !valid) {
+            handleDeviceLoss(valid.error().message);
+        }
+    }
+
+    void readSource(int source)
+    {
+        if (!isAcquired() || source < 0 ||
+            source >= static_cast<int>(m_device->interfaces.size())) {
+            return;
+        }
+        const InterfaceDescriptor descriptor = m_device->interfaces[source];
+        for (int step = 0; step < maxSyncSteps; ++step) {
+            if (!isAcquired()) {
+                return;
+            }
+            const auto event = m_backend->read(source);
+            if (!event) {
+                handleDeviceLoss(event.error().message);
+                return;
+            }
+            if (!event.value()) {
+                return;
+            }
+            const auto decoded = decodeControl(*event.value(), descriptor);
+            if (!decoded) {
+                emit decodeError(decoded.error().message);
+                continue;
+            }
+            if (decoded.value()) {
+                emit controlEvent(*decoded.value());
+            }
+        }
+    }
+
+    void handleDeviceLoss(const QString &reason)
+    {
+        if (!isAcquired()) {
+            return;
+        }
+        release();
+        emit deviceLost(reason);
+    }
+
+    std::unique_ptr<TartarusBackend> m_backend;
+    std::optional<TartarusDescriptor> m_device;
+    std::vector<bool> m_open;
+    std::vector<QSocketNotifier *> m_notifiers;
+    QTimer m_topologyTimer;
+};
+
 int waitForChild(pid_t child, int timeoutMs)
 {
     QElapsedTimer clock;
@@ -274,6 +689,17 @@ int waitForChild(pid_t child, int timeoutMs)
     }
 }
 } // namespace
+
+std::unique_ptr<DevicePort> createLinuxDevicePort(QObject *parent)
+{
+    return createTartarusDevicePort(std::make_unique<LinuxTartarusBackend>(), parent);
+}
+
+std::unique_ptr<DevicePort> createTartarusDevicePort(std::unique_ptr<TartarusBackend> backend,
+                                                     QObject *parent)
+{
+    return std::make_unique<TartarusDevicePort>(std::move(backend), parent);
+}
 
 int runWorker(const QString &label, int durationMs)
 {

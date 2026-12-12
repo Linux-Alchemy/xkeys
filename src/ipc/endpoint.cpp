@@ -8,6 +8,7 @@
 #include <QStandardPaths>
 
 #include <cerrno>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -25,39 +26,39 @@ bool isPrivateDirectory(const QString &path)
     return info.isDir() && info.canonicalFilePath() == path && info.ownerId() == geteuid() &&
            !(info.permissions() & sharedPermissions);
 }
-} // namespace
 
-QString demoEndpoint(const QString &overridePath, QString &error)
+QString resolveEndpoint(const QString &overridePath, const QString &subdir, const QString &label,
+                        QString &error)
 {
     QString path = overridePath;
     if (path.isEmpty()) {
         const QString runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
         if (!isPrivateDirectory(runtime)) {
-            error = QStringLiteral("A private runtime directory is required for the demo.");
+            error = QStringLiteral("A private runtime directory is required for %1.").arg(label);
             return {};
         }
 
         const QDir dir(runtime);
-        const QString demoDir = dir.filePath(QStringLiteral("xkeys-demo"));
-        if (!QFileInfo::exists(demoDir) &&
-            !dir.mkdir(QStringLiteral("xkeys-demo"),
-                       QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner) &&
-            !QFileInfo::exists(demoDir)) {
-            error = QStringLiteral("Cannot create the demo runtime directory.");
+        const QString targetDir = dir.filePath(subdir);
+        if (!QFileInfo::exists(targetDir) &&
+            !dir.mkdir(subdir, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner) &&
+            !QFileInfo::exists(targetDir)) {
+            error = QStringLiteral("Cannot create the %1 runtime directory.").arg(label);
             return {};
         }
-        path = QDir(demoDir).filePath(QStringLiteral("service.sock"));
+        path = QDir(targetDir).filePath(QStringLiteral("service.sock"));
     }
 
     if (!QDir::isAbsolutePath(path) || QDir::cleanPath(path) != path ||
         path.contains(QChar::Null) ||
         QFile::encodeName(path).size() >= static_cast<qsizetype>(sizeof(sockaddr_un::sun_path))) {
-        error = QStringLiteral("The demo socket needs a short, clean absolute path.");
+        error = QStringLiteral("The %1 socket needs a short, clean absolute path.").arg(label);
         return {};
     }
 
     if (!isPrivateDirectory(QFileInfo(path).absolutePath())) {
-        error = QStringLiteral("The demo socket directory must be private and owned by this user.");
+        error = QStringLiteral("The %1 socket directory must be private and owned by this user.")
+                    .arg(label);
         return {};
     }
 
@@ -65,7 +66,8 @@ QString demoEndpoint(const QString &overridePath, QString &error)
     return error.isEmpty() ? path : QString{};
 }
 
-QString demoProfilesDir(const QString &overridePath, const QString &socketOverride, QString &error)
+QString resolveProfilesDir(const QString &overridePath, const QString &socketOverride,
+                           const QString &defaultRelative, const QString &label, QString &error)
 {
     error.clear();
     if (!overridePath.isEmpty()) {
@@ -80,10 +82,36 @@ QString demoProfilesDir(const QString &overridePath, const QString &socketOverri
     }
     const auto config = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
     if (config.isEmpty() || !QDir::isAbsolutePath(config)) {
-        error = QStringLiteral("Cannot locate the demo profiles directory.");
+        error = QStringLiteral("Cannot locate the %1 profiles directory.").arg(label);
         return {};
     }
-    return QDir(config).filePath(QStringLiteral("xkeys/demo/profiles"));
+    return QDir(config).filePath(defaultRelative);
+}
+} // namespace
+
+QString demoEndpoint(const QString &overridePath, QString &error)
+{
+    return resolveEndpoint(overridePath, QStringLiteral("xkeys-demo"), QStringLiteral("the demo"),
+                           error);
+}
+
+QString demoProfilesDir(const QString &overridePath, const QString &socketOverride, QString &error)
+{
+    return resolveProfilesDir(overridePath, socketOverride, QStringLiteral("xkeys/demo/profiles"),
+                              QStringLiteral("demo"), error);
+}
+
+QString serviceEndpoint(const QString &overridePath, QString &error)
+{
+    return resolveEndpoint(overridePath, QStringLiteral("xkeys"), QStringLiteral("the service"),
+                           error);
+}
+
+QString serviceProfilesDir(const QString &overridePath, const QString &socketOverride,
+                           QString &error)
+{
+    return resolveProfilesDir(overridePath, socketOverride, QStringLiteral("xkeys/profiles"),
+                              QStringLiteral("service"), error);
 }
 
 QString checkSocketPath(const QString &path)
@@ -91,12 +119,12 @@ QString checkSocketPath(const QString &path)
     const QByteArray name = QFile::encodeName(path);
     struct stat metadata{};
     if (lstat(name.constData(), &metadata) != 0) {
-        return errno == ENOENT ? QString{} : QStringLiteral("Cannot inspect the demo socket path.");
+        return errno == ENOENT ? QString{} : QStringLiteral("Cannot inspect the socket path.");
     }
 
     if (!S_ISSOCK(metadata.st_mode) || metadata.st_uid != geteuid() ||
         (metadata.st_mode & (S_IRWXG | S_IRWXO)) != 0) {
-        return QStringLiteral("The demo socket path is occupied by an unsafe file.");
+        return QStringLiteral("The socket path is occupied by an unsafe file.");
     }
 
     return {};
@@ -116,15 +144,31 @@ bool prepareListener(const QString &path, QString &error)
     QLocalSocket probe;
     probe.connectToServer(path);
     if (probe.waitForConnected(150) || probe.error() != QLocalSocket::ConnectionRefusedError) {
-        error = QStringLiteral("The demo socket is already in use.");
+        error = QStringLiteral("The socket is already in use.");
         return false;
     }
 
     if (!QLocalServer::removeServer(path)) {
-        error = QStringLiteral("Cannot remove the stale demo socket.");
+        error = QStringLiteral("Cannot remove the stale socket.");
         return false;
     }
     return true;
+}
+
+bool sameUserPeer(const QLocalSocket &socket)
+{
+    const qintptr descriptor = socket.socketDescriptor();
+    if (descriptor < 0) {
+        return false;
+    }
+    struct ucred credentials{};
+    socklen_t length = sizeof(credentials);
+    if (getsockopt(static_cast<int>(descriptor), SOL_SOCKET, SO_PEERCRED, &credentials, &length) !=
+            0 ||
+        length != sizeof(credentials)) {
+        return false;
+    }
+    return credentials.pid > 0 && credentials.uid == geteuid();
 }
 
 } // namespace xkeys::ipc

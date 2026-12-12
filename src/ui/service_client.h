@@ -28,17 +28,20 @@ class ServiceClient : public QObject
 
   public:
     enum class State { Disconnected, Connecting, Handshake, Ready };
+    enum class ServiceMode { Demo, HardwareTest };
 
     explicit ServiceClient(QObject *parent = nullptr);
     ~ServiceClient() override;
 
-    void start(const QString &socketPath = {}, const QString &profilesDir = {});
+    void start(const QString &socketPath = {}, const QString &profilesDir = {},
+               ServiceMode mode = ServiceMode::Demo);
     void reconnect();
     void send(ipc::Operation operation, const QJsonObject &args = {});
     void sendSequence(ipc::Operation first, const QJsonObject &firstArgs, ipc::Operation second,
                       const QJsonObject &secondArgs);
 
     State state() const { return m_state; }
+    ServiceMode mode() const { return m_mode; }
     bool connected() const { return m_state == State::Ready; }
     bool pending() const { return m_pending.has_value(); }
     QString statusText() const;
@@ -51,6 +54,7 @@ class ServiceClient : public QObject
     void stopped();
     void replyError(ipc::Operation operation, const QString &error);
     void replyReceived(const ServiceReply &reply);
+    void eventReceived(const xkeys::ipc::ServerEvent &event);
 
   private:
     void setState(State state);
@@ -63,6 +67,7 @@ class ServiceClient : public QObject
                                             const QJsonObject &data) const;
 
     State m_state = State::Disconnected;
+    ServiceMode m_mode = ServiceMode::Demo;
     QString m_socketOverride;
     QString m_profilesOverride;
     QString m_endpoint;

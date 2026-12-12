@@ -40,7 +40,19 @@ struct TartarusDescriptor {
     DeviceInventory interfaces;
 };
 
+struct InputEvent {
+    int type = 0;
+    int code = 0;
+    int value = 0;
+};
+
 Result<DeviceInventory> inventoryTartarus();
 Result<TartarusDescriptor> discoverTartarus(const DeviceInventory &inventory);
+// Decodes one verified Tartarus V2 raw event.
+// Returns std::nullopt for expected non-control events (EV_SYN, EV_MSC,
+// REL_WHEEL_HI_RES, EV_KEY autorepeat value==2, REL_WHEEL value==0).
+// Returns ErrorCode::Invalid for unknown or unexpected events on any interface.
+Result<std::optional<ControlEvent>> decodeControl(const InputEvent &event,
+                                                  const InterfaceDescriptor &source);
 
 } // namespace xkeys

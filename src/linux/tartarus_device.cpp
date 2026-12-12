@@ -157,4 +157,101 @@ Result<TartarusDescriptor> discoverTartarus(const DeviceInventory &inventory)
     return Selection::success({groups.firstKey(), std::move(interfaces)});
 }
 
+Result<std::optional<ControlEvent>> decodeControl(const InputEvent &event,
+                                                  const InterfaceDescriptor &source)
+{
+    using Decoded = Result<std::optional<ControlEvent>>;
+    if (event.type == EV_SYN || event.type == EV_MSC || event.type == EV_LED) {
+        return Decoded::success(std::nullopt);
+    }
+
+    auto decodeKey = [](const QString &controlId, int value) -> Decoded {
+        if (value == 2) {
+            return Decoded::success(std::nullopt);
+        }
+        if (value == 1) {
+            return Decoded::success(ControlEvent{controlId, ControlEventType::Press});
+        }
+        if (value == 0) {
+            return Decoded::success(ControlEvent{controlId, ControlEventType::Release});
+        }
+        return Decoded::failure(ErrorCode::Invalid,
+                                QStringLiteral("Unexpected Tartarus key value."));
+    };
+
+    switch (source.interfaceNumber) {
+    case 0:
+        return Decoded::failure(
+            ErrorCode::Invalid,
+            QStringLiteral("Unexpected input event on Tartarus interface 0 (type %1, code %2).")
+                .arg(event.type)
+                .arg(event.code));
+    case 1: {
+        if (event.type != EV_KEY) {
+            return Decoded::failure(
+                ErrorCode::Invalid,
+                QStringLiteral("Unexpected event type %1 on Tartarus interface 1.")
+                    .arg(event.type));
+        }
+        static const QMap<int, QString> interfaceOneKeys{
+            {KEY_1, QStringLiteral("key01")},         {KEY_2, QStringLiteral("key02")},
+            {KEY_3, QStringLiteral("key03")},         {KEY_4, QStringLiteral("key04")},
+            {KEY_5, QStringLiteral("key05")},         {KEY_TAB, QStringLiteral("key06")},
+            {KEY_Q, QStringLiteral("key07")},         {KEY_W, QStringLiteral("key08")},
+            {KEY_E, QStringLiteral("key09")},         {KEY_R, QStringLiteral("key10")},
+            {KEY_CAPSLOCK, QStringLiteral("key11")},  {KEY_A, QStringLiteral("key12")},
+            {KEY_S, QStringLiteral("key13")},         {KEY_D, QStringLiteral("key14")},
+            {KEY_F, QStringLiteral("key15")},         {KEY_LEFTSHIFT, QStringLiteral("key16")},
+            {KEY_Z, QStringLiteral("key17")},         {KEY_X, QStringLiteral("key18")},
+            {KEY_C, QStringLiteral("key19")},         {KEY_LEFTALT, QStringLiteral("thumb")},
+            {KEY_SPACE, QStringLiteral("paddle")},    {KEY_UP, QStringLiteral("dpadUp")},
+            {KEY_RIGHT, QStringLiteral("dpadRight")}, {KEY_DOWN, QStringLiteral("dpadDown")},
+            {KEY_LEFT, QStringLiteral("dpadLeft")},
+        };
+        const auto match = interfaceOneKeys.constFind(event.code);
+        if (match == interfaceOneKeys.cend()) {
+            return Decoded::failure(
+                ErrorCode::Invalid,
+                QStringLiteral("Unknown Tartarus control on interface 1 (code %1).")
+                    .arg(event.code));
+        }
+        return decodeKey(match.value(), event.value);
+    }
+    case 2:
+        if (event.type == EV_KEY) {
+            if (event.code == BTN_MIDDLE) {
+                return decodeKey(QStringLiteral("wheelClick"), event.value);
+            }
+            return Decoded::failure(
+                ErrorCode::Invalid,
+                QStringLiteral("Unknown Tartarus button on interface 2 (code %1).")
+                    .arg(event.code));
+        }
+        if (event.type == EV_REL) {
+            if (event.code == REL_WHEEL_HI_RES) {
+                return Decoded::success(std::nullopt);
+            }
+            if (event.code == REL_WHEEL) {
+                if (event.value == 0) {
+                    return Decoded::success(std::nullopt);
+                }
+                const auto control =
+                    event.value > 0 ? QStringLiteral("wheelUp") : QStringLiteral("wheelDown");
+                return Decoded::success(ControlEvent{control, ControlEventType::Press});
+            }
+            return Decoded::failure(
+                ErrorCode::Invalid,
+                QStringLiteral("Unknown Tartarus relative axis on interface 2 (code %1).")
+                    .arg(event.code));
+        }
+        return Decoded::failure(
+            ErrorCode::Invalid,
+            QStringLiteral("Unexpected event type %1 on Tartarus interface 2.").arg(event.type));
+    default:
+        return Decoded::failure(
+            ErrorCode::Invalid,
+            QStringLiteral("Unknown Tartarus interface %1.").arg(source.interfaceNumber));
+    }
+}
+
 } // namespace xkeys

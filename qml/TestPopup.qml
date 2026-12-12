@@ -11,6 +11,7 @@ Rectangle {
     required property bool blank
     required property bool connected
     property bool editing: false
+    property bool physicalTest: false
 
     objectName: "testPopup"
     color: "#1c2630"
@@ -34,7 +35,7 @@ Rectangle {
         Text {
             textFormat: Text.PlainText
             Layout.fillWidth: true
-            text: !root.connected ? qsTr("Disconnected") : (root.controlId.length === 0 ? qsTr("Select a control") : root.controlName)
+            text: !root.connected ? qsTr("Disconnected") : (root.controlId.length === 0 ? (root.physicalTest ? qsTr("Press a pad control") : qsTr("Select a control")) : root.controlName)
             color: "#e5e9f0"
             font.pixelSize: 18
             wrapMode: Text.Wrap
@@ -52,7 +53,7 @@ Rectangle {
         Text {
             textFormat: Text.PlainText
             Layout.fillWidth: true
-            text: root.connected && root.controlId.length > 0 ? qsTr("Layer %1 · %2").arg(root.activeLayer).arg(root.blank ? qsTr("Unassigned") : qsTr("Assigned")) : qsTr("Click a key or thumb control to see its demo binding.")
+            text: root.connected && root.controlId.length > 0 ? qsTr("Layer %1 · %2").arg(root.activeLayer).arg(root.blank ? qsTr("Unassigned") : qsTr("Assigned")) : (root.physicalTest ? qsTr("Press any key, wheel, or thumb control on the Tartarus.") : qsTr("Click a key or thumb control to see its demo binding."))
             color: "#aab6c3"
             font.pixelSize: 13
             wrapMode: Text.Wrap

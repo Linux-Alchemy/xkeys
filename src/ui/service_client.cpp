@@ -41,7 +41,7 @@ ServiceClient::ServiceClient(QObject *parent) : QObject(parent)
 
     connect(&m_retry, &QTimer::timeout, this, &ServiceClient::tryConnect);
     connect(&m_deadline, &QTimer::timeout, this,
-            [this] { fail(QStringLiteral("The demo service did not reply in time.")); });
+            [this] { fail(QStringLiteral("The service did not reply in time.")); });
     connect(&m_socket, &QLocalSocket::connected, this, [this] {
         m_retry.stop();
         setState(State::Handshake);
@@ -49,7 +49,7 @@ ServiceClient::ServiceClient(QObject *parent) : QObject(parent)
     });
     connect(&m_socket, &QLocalSocket::disconnected, this, [this] {
         if (m_state == State::Handshake || m_state == State::Ready) {
-            fail(QStringLiteral("The demo service disconnected."));
+            fail(QStringLiteral("The service disconnected."));
         }
     });
     connect(&m_socket, &QLocalSocket::errorOccurred, this, &ServiceClient::handleSocketError);
@@ -64,23 +64,27 @@ ServiceClient::~ServiceClient()
     m_socket.abort();
 }
 
-void ServiceClient::start(const QString &socketPath, const QString &profilesDir)
+void ServiceClient::start(const QString &socketPath, const QString &profilesDir, ServiceMode mode)
 {
     setState(State::Disconnected);
     clearPending();
     m_retry.stop();
     m_socket.abort();
+    m_mode = mode;
     m_socketOverride = socketPath;
     m_profilesOverride = profilesDir;
     m_launched = false;
 
     QString error;
-    m_endpoint = demoEndpoint(socketPath, error);
+    m_endpoint = m_mode == ServiceMode::HardwareTest ? serviceEndpoint(socketPath, error)
+                                                     : demoEndpoint(socketPath, error);
     if (m_endpoint.isEmpty()) {
         emit transportFailed(error);
         return;
     }
-    m_profilesDir = demoProfilesDir(profilesDir, socketPath, error);
+    m_profilesDir = m_mode == ServiceMode::HardwareTest
+                        ? serviceProfilesDir(profilesDir, socketPath, error)
+                        : demoProfilesDir(profilesDir, socketPath, error);
     if (m_profilesDir.isEmpty()) {
         emit transportFailed(error);
         return;
@@ -97,7 +101,8 @@ void ServiceClient::reconnect()
     if (m_state == State::Disconnected) {
         const QString socketPath = m_socketOverride;
         const QString profilesDir = m_profilesOverride;
-        start(socketPath, profilesDir);
+        const ServiceMode mode = m_mode;
+        start(socketPath, profilesDir, mode);
     }
 }
 
@@ -126,7 +131,7 @@ void ServiceClient::send(Operation operation, const QJsonObject &args)
     m_deadline.start(timeoutMs);
 
     if (!sendFrame(m_socket, makeRequest(*m_pending))) {
-        fail(QStringLiteral("Could not send the demo request."));
+        fail(QStringLiteral("Could not send the service request."));
     }
 }
 
@@ -157,7 +162,7 @@ void ServiceClient::fail(const QString &error)
 void ServiceClient::tryConnect()
 {
     if (m_startClock.elapsed() >= timeoutMs) {
-        fail(QStringLiteral("The demo service did not start in time."));
+        fail(QStringLiteral("The service did not start in time."));
         return;
     }
 
@@ -183,10 +188,13 @@ void ServiceClient::handleSocketError(QLocalSocket::LocalSocketError error)
             m_launched = true;
             const QString service =
                 QCoreApplication::applicationDirPath() + QStringLiteral("/xkeysd");
-            if (!QProcess::startDetached(
-                    service, {QStringLiteral("--demo"), QStringLiteral("--socket"), m_endpoint,
-                              QStringLiteral("--profiles-dir"), m_profilesDir})) {
-                fail(QStringLiteral("Could not launch the demo service."));
+            const QString modeFlag = m_mode == ServiceMode::HardwareTest
+                                         ? QStringLiteral("--hardware-test")
+                                         : QStringLiteral("--demo");
+            if (!QProcess::startDetached(service,
+                                         {modeFlag, QStringLiteral("--socket"), m_endpoint,
+                                          QStringLiteral("--profiles-dir"), m_profilesDir})) {
+                fail(QStringLiteral("Could not launch the service."));
             }
         }
         return;
@@ -200,62 +208,78 @@ void ServiceClient::handleSocketError(QLocalSocket::LocalSocketError error)
 void ServiceClient::readReplies()
 {
     QJsonObject object;
-    const Frame frame = readFrame(m_socket, object);
-    if (frame == Frame::Incomplete) {
-        return;
-    }
-
-    QString error;
-    QJsonObject data;
-    if (frame == Frame::Invalid || !m_pending || !parseReply(object, *m_pending, error, data) ||
-        m_socket.bytesAvailable() != 0) {
-        fail(QStringLiteral("Unexpected reply from the demo service."));
-        return;
-    }
-
-    const auto request = *m_pending;
-    const Operation operation = request.operation;
-    if (!error.isEmpty()) {
-        if (m_state == State::Handshake) {
-            fail(error);
-        } else {
-            clearPending();
-            emit replyError(operation, error);
-        }
-        return;
-    }
-    if (operation == Operation::Hello) {
-        const auto path = data.value(QStringLiteral("profilesDir")).toString();
-        if (path.startsWith(u'/') && !path.contains(QChar::Null) && path != m_profilesDir) {
-            fail(QStringLiteral("The demo service uses a different profiles directory. Stop it or "
-                                "use a separate socket."));
+    while (m_socket.state() == QLocalSocket::ConnectedState) {
+        const Frame frame = readFrame(m_socket, object);
+        if (frame == Frame::Incomplete) {
             return;
         }
-    }
-    const auto decoded = decodeReply(request, data);
-    if (!decoded) {
-        fail(QStringLiteral("Unexpected reply data from the demo service."));
-        return;
-    }
-
-    emit replyReceived(*decoded);
-
-    if (operation == Operation::Hello || refreshProfilesAfter(operation)) {
-        send(Operation::Profiles);
-    } else if (m_queued) {
-        const auto next = std::move(*m_queued);
-        m_queued.reset();
-        send(next.first, next.second);
-    } else {
-        if (operation == Operation::Profiles && m_state == State::Handshake) {
-            setState(State::Ready);
-            emit ready();
-        } else if (operation == Operation::Stop) {
-            setState(State::Disconnected);
-            emit stopped();
-            m_socket.disconnectFromServer();
+        if (frame == Frame::Invalid) {
+            fail(QStringLiteral("Unexpected reply from the service."));
+            return;
         }
-        clearPending();
+
+        ServerEvent serverEvent{};
+        if (m_mode == ServiceMode::HardwareTest &&
+            (m_state == State::Handshake || m_state == State::Ready) &&
+            parseEvent(object, serverEvent)) {
+            emit eventReceived(serverEvent);
+            continue;
+        }
+
+        QString error;
+        QJsonObject data;
+        if (!m_pending || !parseReply(object, *m_pending, error, data) ||
+            (m_mode == ServiceMode::Demo && m_socket.bytesAvailable() != 0)) {
+            fail(QStringLiteral("Unexpected reply from the service."));
+            return;
+        }
+
+        const auto request = *m_pending;
+        const Operation operation = request.operation;
+        if (!error.isEmpty()) {
+            if (m_state == State::Handshake) {
+                fail(error);
+                return;
+            }
+            clearPending();
+            emit replyError(operation, error);
+            continue;
+        }
+        if (operation == Operation::Hello) {
+            const auto path = data.value(QStringLiteral("profilesDir")).toString();
+            if (path.startsWith(u'/') && !path.contains(QChar::Null) && path != m_profilesDir) {
+                fail(QStringLiteral("The service uses a different profiles directory. Stop it or "
+                                    "use a separate socket."));
+                return;
+            }
+        }
+        const auto decoded = decodeReply(request, data);
+        if (!decoded) {
+            fail(QStringLiteral("Unexpected reply data from the service."));
+            return;
+        }
+
+        emit replyReceived(*decoded);
+
+        if (operation == Operation::Hello || refreshProfilesAfter(operation)) {
+            send(Operation::Profiles);
+        } else if (m_queued) {
+            const auto next = std::move(*m_queued);
+            m_queued.reset();
+            send(next.first, next.second);
+        } else {
+            if (operation == Operation::Profiles && m_state == State::Handshake) {
+                setState(State::Ready);
+                emit ready();
+            } else if (operation == Operation::Stop) {
+                clearPending();
+                setState(State::Disconnected);
+                emit stopped();
+                m_socket.disconnectFromServer();
+                return;
+            }
+            clearPending();
+        }
     }
 }
 
@@ -350,6 +374,19 @@ std::optional<ServiceReply> ServiceClient::decodeReply(const Request &request,
         case Operation::Activate:
             if (reply.snapshot->mode != Mode::Active || reply.snapshot->activeId != requestedId ||
                 reply.snapshot->activeRevision != expected || reply.snapshot->activeLayer != 1 ||
+                !reply.snapshot->heldControls.isEmpty() || !reply.snapshot->output.isEmpty()) {
+                return std::nullopt;
+            }
+            break;
+        case Operation::EnterTest:
+            if (reply.snapshot->mode != Mode::Test || reply.snapshot->activeId != requestedId ||
+                reply.snapshot->activeRevision != expected || reply.snapshot->activeLayer != 1 ||
+                !reply.snapshot->heldControls.isEmpty() || !reply.snapshot->output.isEmpty()) {
+                return std::nullopt;
+            }
+            break;
+        case Operation::ResumeTest:
+            if (reply.snapshot->mode != Mode::Test || reply.snapshot->activeLayer != 1 ||
                 !reply.snapshot->heldControls.isEmpty() || !reply.snapshot->output.isEmpty()) {
                 return std::nullopt;
             }

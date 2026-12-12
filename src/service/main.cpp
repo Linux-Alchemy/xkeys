@@ -1,5 +1,6 @@
 #include "ipc/endpoint.h"
 #include "ipc/protocol.h"
+#include "linux/evdev_group.h"
 #include "linux/event_io.h"
 #include "session.h"
 
@@ -148,13 +149,13 @@ QString requestStop(const QString &path)
     socket.setReadBufferSize(maxFrameBytes + 1);
     socket.connectToServer(path);
     if (!socket.waitForConnected(timeoutMs)) {
-        return QStringLiteral("Cannot connect to the demo service: %1").arg(socket.errorString());
+        return QStringLiteral("Cannot connect to the service: %1").arg(socket.errorString());
     }
 
     for (const Operation operation : {Operation::Hello, Operation::Stop}) {
         const Request request{QUuid::createUuid().toString(QUuid::WithoutBraces), operation, {}};
         if (!sendFrame(socket, makeRequest(request))) {
-            return QStringLiteral("Cannot send the demo request.");
+            return QStringLiteral("Cannot send the stop request.");
         }
         socket.flush();
 
@@ -164,22 +165,26 @@ QString requestStop(const QString &path)
         while (true) {
             const Frame frame = readFrame(socket, object);
             if (frame == Frame::Invalid) {
-                return QStringLiteral("Invalid reply from the demo service.");
+                return QStringLiteral("Invalid reply from the service.");
             }
             if (frame == Frame::Object) {
+                ServerEvent ignored{};
+                if (parseEvent(object, ignored)) {
+                    continue;
+                }
                 break;
             }
 
             const qint64 remaining = timeoutMs - clock.elapsed();
             if (remaining <= 0 || !socket.waitForReadyRead(static_cast<int>(remaining))) {
-                return QStringLiteral("Demo service did not acknowledge the request.");
+                return QStringLiteral("The service did not acknowledge the request.");
             }
         }
 
         QString error;
         QJsonObject data;
         if (!parseReply(object, request, error, data)) {
-            return QStringLiteral("Invalid reply from the demo service.");
+            return QStringLiteral("Invalid reply from the service.");
         }
         if (!error.isEmpty()) {
             return error;
@@ -189,7 +194,7 @@ QString requestStop(const QString &path)
         if ((operation == Operation::Hello && (data.size() != 2 || !snapshotFromJson(state) ||
                                                !QDir::isAbsolutePath(profilesDir))) ||
             (operation == Operation::Stop && !data.isEmpty())) {
-            return QStringLiteral("Invalid reply data from the demo service.");
+            return QStringLiteral("Invalid reply data from the service.");
         }
     }
     return {};
@@ -254,16 +259,19 @@ int main(int argc, char **argv)
 
     QCommandLineParser parser;
     parser.setApplicationDescription(
-        QStringLiteral("xkeys demo service and explicit pad observation"));
+        QStringLiteral("xkeys demo service, physical Test service, and explicit pad observation"));
     parser.addHelpOption();
     const QCommandLineOption demo(QStringLiteral("demo"),
                                   QStringLiteral("Run the synthetic demo."));
-    const QCommandLineOption stop(QStringLiteral("stop"), QStringLiteral("Stop the demo service."));
+    const QCommandLineOption hardwareTest(
+        QStringLiteral("hardware-test"),
+        QStringLiteral("Run the physical Tartarus Test service (no output injection)."));
+    const QCommandLineOption stop(QStringLiteral("stop"), QStringLiteral("Stop the service."));
     const QCommandLineOption socket(QStringLiteral("socket"),
                                     QStringLiteral("Use a private absolute socket path."),
                                     QStringLiteral("path"));
     const QCommandLineOption profilesDir(QStringLiteral("profiles-dir"),
-                                         QStringLiteral("Use an absolute demo profiles directory."),
+                                         QStringLiteral("Use an absolute profiles directory."),
                                          QStringLiteral("path"));
     const QCommandLineOption capturePad(
         QStringLiteral("capture-pad"),
@@ -276,7 +284,7 @@ int main(int argc, char **argv)
     const QCommandLineOption seconds(QStringLiteral("seconds"),
                                      QStringLiteral("Capture duration, 2-15 seconds (default 8)."),
                                      QStringLiteral("seconds"), QStringLiteral("8"));
-    parser.addOptions({demo, stop, socket, profilesDir, capturePad, label, seconds});
+    parser.addOptions({demo, hardwareTest, stop, socket, profilesDir, capturePad, label, seconds});
     parser.process(app);
 
     if (parser.isSet(label) || parser.isSet(seconds)) {
@@ -284,8 +292,16 @@ int main(int argc, char **argv)
         return 2;
     }
 
-    if (!parser.isSet(demo) || !parser.positionalArguments().isEmpty()) {
-        diagnostic << "xkeysd requires --demo. Use --help for usage." << Qt::endl;
+    const bool demoMode = parser.isSet(demo);
+    const bool physicalMode = parser.isSet(hardwareTest);
+    if ((demoMode == physicalMode) || !parser.positionalArguments().isEmpty()) {
+        diagnostic << "xkeysd requires --demo or --hardware-test. Use --help for usage."
+                   << Qt::endl;
+        return 2;
+    }
+
+    if (physicalMode && !xkeys::linux_input::isRegularUser()) {
+        diagnostic << "Run the physical Test service as the normal desktop user." << Qt::endl;
         return 2;
     }
 
@@ -294,7 +310,8 @@ int main(int argc, char **argv)
         return 2;
     }
     QString error;
-    const QString endpoint = demoEndpoint(parser.value(socket), error);
+    const QString endpoint = physicalMode ? serviceEndpoint(parser.value(socket), error)
+                                          : demoEndpoint(parser.value(socket), error);
     if (endpoint.isEmpty()) {
         diagnostic << error << Qt::endl;
         return 2;
@@ -304,7 +321,9 @@ int main(int argc, char **argv)
         diagnostic << "--profiles-dir requires an absolute path." << Qt::endl;
         return 2;
     }
-    const QString storage = demoProfilesDir(parser.value(profilesDir), parser.value(socket), error);
+    const QString storage =
+        physicalMode ? serviceProfilesDir(parser.value(profilesDir), parser.value(socket), error)
+                     : demoProfilesDir(parser.value(profilesDir), parser.value(socket), error);
     if (storage.isEmpty()) {
         diagnostic << error << Qt::endl;
         return 2;
@@ -322,18 +341,31 @@ int main(int argc, char **argv)
     const QString lockPath = endpoint + QStringLiteral(".lock");
     const QFileInfo lockInfo(lockPath);
     if (lockInfo.isSymLink() || (lockInfo.exists() && !lockInfo.isFile())) {
-        diagnostic << "The demo lock path is occupied by an unsafe file." << Qt::endl;
+        diagnostic << "The service lock path is occupied by an unsafe file." << Qt::endl;
         return 1;
     }
     QLockFile lock(lockPath);
     lock.setStaleLockTime(0);
     if (!lock.tryLock(0)) {
-        diagnostic << "Cannot lock the demo socket. A service may already be running." << Qt::endl;
+        diagnostic << (physicalMode
+                           ? "Cannot lock the service socket. A service may already be running."
+                           : "Cannot lock the demo socket. A service may already be running.")
+                   << Qt::endl;
         return 1;
     }
     if (!prepareListener(endpoint, error)) {
         diagnostic << error << Qt::endl;
         return 1;
+    }
+
+    if (physicalMode) {
+        TestServer server(endpoint, storage, xkeys::pad::createLinuxDevicePort(), sameUserPeer);
+        if (!server.error().isEmpty()) {
+            diagnostic << server.error() << Qt::endl;
+            return 1;
+        }
+        QObject::connect(&server, &TestServer::stopped, &app, &QCoreApplication::quit);
+        return QCoreApplication::exec();
     }
 
     DemoServer server(endpoint, storage);

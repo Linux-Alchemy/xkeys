@@ -51,6 +51,7 @@ Controller::Controller(std::unique_ptr<CaptureBackend> capture,
                 }
             });
     connect(&m_client, &ServiceClient::replyReceived, this, &Controller::handleReply);
+    connect(&m_client, &ServiceClient::eventReceived, this, &Controller::handleEvent);
 
     connect(&m_recording, &RecordingSession::changed, this, &Controller::recordingChanged);
     connect(&m_recording, &RecordingSession::layoutChanged, this, &Controller::resolutionChanged);
@@ -70,13 +71,30 @@ void Controller::startDemo(const QString &socketPath, const QString &profilesDir
     emit profilesChanged();
     setError({});
     clearRuntime();
-    m_client.start(socketPath, profilesDir);
+    m_client.start(socketPath, profilesDir, ServiceClient::ServiceMode::Demo);
+    emit connectionChanged();
+}
+
+void Controller::startHardwareTest(const QString &socketPath, const QString &profilesDir)
+{
+    m_profiles.clear();
+    m_selected.reset();
+    emit profilesChanged();
+    setError({});
+    clearRuntime();
+    m_client.start(socketPath, profilesDir, ServiceClient::ServiceMode::HardwareTest);
+    emit connectionChanged();
 }
 
 bool Controller::connected() const { return m_client.connected(); }
+bool Controller::hardwareTestMode() const
+{
+    return m_client.mode() == ServiceClient::ServiceMode::HardwareTest;
+}
 bool Controller::pending() const { return m_client.pending(); }
 QString Controller::statusText() const { return m_client.statusText(); }
 QString Controller::errorText() const { return m_error; }
+QString Controller::modeReason() const { return m_snapshot.reason; }
 
 QString Controller::selectedControl() const
 {
@@ -121,8 +139,9 @@ bool Controller::editing() const
 
 bool Controller::previewing() const
 {
+    const bool liveMode = m_snapshot.mode == Mode::Active || m_snapshot.mode == Mode::Test;
     return connected() && m_selected && !editing() &&
-           (m_snapshot.mode != Mode::Active || m_snapshot.activeId != m_selected->id ||
+           (!liveMode || m_snapshot.activeId != m_selected->id ||
             m_snapshot.activeRevision != m_selected->revision);
 }
 
@@ -298,9 +317,31 @@ void Controller::editSelected()
 
 void Controller::activateSelected()
 {
-    if (canChange() && m_selected) {
+    if (canChange() && m_selected && !hardwareTestMode()) {
         m_recording.discard();
         sendRequest(Operation::Activate, selectedVersion());
+    }
+}
+
+void Controller::enterTestSelected()
+{
+    if (canChange() && m_selected && hardwareTestMode()) {
+        m_recording.discard();
+        sendRequest(Operation::EnterTest, selectedVersion());
+    }
+}
+
+void Controller::resumeTest()
+{
+    if (canChange() && hardwareTestMode()) {
+        m_recording.discard();
+        if (!m_selected && !m_snapshot.activeId.isEmpty()) {
+            setError({});
+            m_client.sendSequence(Operation::ResumeTest, {}, Operation::LoadProfile,
+                                  {{QStringLiteral("profileId"), m_snapshot.activeId}});
+            return;
+        }
+        sendRequest(Operation::ResumeTest);
     }
 }
 
@@ -338,7 +379,7 @@ void Controller::clearBinding() { updateBinding({}); }
 
 void Controller::simulate(const QString &controlId, bool hold)
 {
-    if (canChange() && !previewing()) {
+    if (canChange() && !previewing() && !hardwareTestMode()) {
         const auto action = hold ? QStringLiteral("toggle") : QStringLiteral("tap");
         sendRequest(Operation::Input,
                     {{QStringLiteral("control"), controlId}, {QStringLiteral("action"), action}});
@@ -425,7 +466,9 @@ void Controller::handleReply(const ServiceReply &reply)
     } else if (reply.operation == Operation::LoadProfile ||
                reply.operation == Operation::CreateProfile || reply.operation == Operation::Edit ||
                reply.operation == Operation::DeleteProfile ||
-               reply.operation == Operation::Activate || reply.operation == Operation::Deactivate) {
+               reply.operation == Operation::Activate || reply.operation == Operation::EnterTest ||
+               reply.operation == Operation::ResumeTest ||
+               reply.operation == Operation::Deactivate) {
         m_editControl.clear();
         m_editLayer = 1;
         m_resolution = {};
@@ -453,6 +496,39 @@ void Controller::handleReply(const ServiceReply &reply)
         emit resolutionChanged();
         emit recordingChanged();
     }
+}
+
+void Controller::handleEvent(const ServerEvent &event)
+{
+    m_snapshot = event.snapshot;
+    if (m_snapshot.mode != Mode::Edit || selectedProfileId() != m_snapshot.editProfileId) {
+        clearEditLease();
+    }
+    switch (event.kind) {
+    case EventKind::TestInput:
+        setError({});
+        if (event.resolution) {
+            m_resolution = *event.resolution;
+        }
+        break;
+    case EventKind::StateChanged:
+        if (m_snapshot.mode != Mode::Test) {
+            m_resolution = {};
+        } else {
+            setError({});
+        }
+        break;
+    case EventKind::DeviceError:
+        if (m_snapshot.mode != Mode::Test) {
+            m_resolution = {};
+        }
+        setError(event.error);
+        break;
+    }
+    emit simulationChanged();
+    emit profileChanged();
+    emit resolutionChanged();
+    emit recordingChanged();
 }
 
 void Controller::clearRuntime()

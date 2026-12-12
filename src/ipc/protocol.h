@@ -27,7 +27,9 @@ enum class Operation {
     Deactivate,
     Edit,
     Input,
-    Reset
+    Reset,
+    EnterTest,
+    ResumeTest
 };
 
 struct Request {
@@ -36,7 +38,7 @@ struct Request {
     QJsonObject args;
 };
 
-enum class Mode { Inactive, Edit, Active };
+enum class Mode { Inactive, Edit, Active, Test, Suppressed, Fault };
 
 struct Snapshot {
     Mode mode = Mode::Inactive;
@@ -48,6 +50,16 @@ struct Snapshot {
     QStringList heldControls;
     QList<int> ownedKeys;
     OutputBatch output;
+    QString reason;
+};
+
+enum class EventKind { TestInput, StateChanged, DeviceError };
+
+struct ServerEvent {
+    EventKind kind = EventKind::StateChanged;
+    Snapshot snapshot;
+    std::optional<Resolution> resolution;
+    QString error;
 };
 
 Frame readFrame(QLocalSocket &socket, QJsonObject &object);
@@ -58,6 +70,8 @@ QJsonObject successReply(const QString &id, const QJsonObject &data = {});
 QJsonObject errorReply(const QString &id, const QString &error);
 bool parseReply(const QJsonObject &object, const Request &request, QString &error,
                 QJsonObject &data);
+QJsonObject makeEvent(const ServerEvent &event);
+bool parseEvent(const QJsonObject &object, ServerEvent &event);
 
 bool knownControl(const ControlId &id);
 QString modeName(Mode mode);

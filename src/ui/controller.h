@@ -23,9 +23,11 @@ class Controller : public QObject
     QML_UNCREATABLE("Created by the application")
 
     Q_PROPERTY(bool connected READ connected NOTIFY connectionChanged)
+    Q_PROPERTY(bool hardwareTestMode READ hardwareTestMode NOTIFY connectionChanged)
     Q_PROPERTY(bool pending READ pending NOTIFY pendingChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY connectionChanged)
     Q_PROPERTY(QString errorText READ errorText NOTIFY errorChanged)
+    Q_PROPERTY(QString modeReason READ modeReason NOTIFY simulationChanged)
     Q_PROPERTY(QString selectedControl READ selectedControl NOTIFY resolutionChanged)
     Q_PROPERTY(QString bindingLabel READ bindingLabel NOTIFY resolutionChanged)
     Q_PROPERTY(int selectedLayer READ selectedLayer NOTIFY resolutionChanged)
@@ -72,11 +74,14 @@ class Controller : public QObject
                QObject *parent = nullptr);
     ~Controller() override;
     void startDemo(const QString &socketPath = {}, const QString &profilesDir = {});
+    void startHardwareTest(const QString &socketPath = {}, const QString &profilesDir = {});
 
     bool connected() const;
+    bool hardwareTestMode() const;
     bool pending() const;
     QString statusText() const;
     QString errorText() const;
+    QString modeReason() const;
     QString selectedControl() const;
     QString bindingLabel() const;
     int selectedLayer() const;
@@ -131,6 +136,8 @@ class Controller : public QObject
     Q_INVOKABLE void deleteSelected();
     Q_INVOKABLE void editSelected();
     Q_INVOKABLE void activateSelected();
+    Q_INVOKABLE void enterTestSelected();
+    Q_INVOKABLE void resumeTest();
     Q_INVOKABLE void deactivate();
     Q_INVOKABLE void setEditLayer(int layer);
     Q_INVOKABLE void setThumbLayer(bool enabled);
@@ -156,6 +163,7 @@ class Controller : public QObject
     void sendRequest(ipc::Operation operation, const QJsonObject &args = {});
     void sendAfterLeavingEdit(ipc::Operation operation, const QJsonObject &args = {});
     void handleReply(const ServiceReply &reply);
+    void handleEvent(const ipc::ServerEvent &event);
     void clearRuntime();
     void clearEditLease();
     void updateBinding(const Binding &binding);
