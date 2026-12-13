@@ -20,8 +20,11 @@ int main(int argc, char **argv)
     };
     const bool wantsDemo = hasArgument("--demo");
     const bool wantsHardwareTest = hasArgument("--hardware-test");
-    const bool launch = (wantsDemo != wantsHardwareTest) && !hasArgument("--help") &&
-                        !hasArgument("-h") && !hasArgument("--help-all");
+    const bool wantsLive = hasArgument("--live");
+    const int argModes = static_cast<int>(wantsDemo) + static_cast<int>(wantsHardwareTest) +
+                         static_cast<int>(wantsLive);
+    const bool launch =
+        argModes == 1 && !hasArgument("--help") && !hasArgument("-h") && !hasArgument("--help-all");
     std::unique_ptr<QCoreApplication> app;
     if (launch) {
         app = std::make_unique<QGuiApplication>(argc, argv);
@@ -32,13 +35,16 @@ int main(int argc, char **argv)
     QTextStream diagnostic(stderr);
 
     QCommandLineParser parser;
-    parser.setApplicationDescription(QStringLiteral("xkeys demo and physical Test editor"));
+    parser.setApplicationDescription(QStringLiteral("xkeys editor (demo, physical Test, or live)"));
     parser.addHelpOption();
     const QCommandLineOption demo(QStringLiteral("demo"),
                                   QStringLiteral("Open the synthetic demo."));
     const QCommandLineOption hardwareTest(
         QStringLiteral("hardware-test"),
-        QStringLiteral("Open the physical Tartarus Test editor (no output injection)."));
+        QStringLiteral("Open the physical Tartarus Test-only editor (no output injection)."));
+    const QCommandLineOption live(
+        QStringLiteral("live"),
+        QStringLiteral("Open the physical Tartarus editor with Test and virtual keyboard output."));
     const QCommandLineOption socket(QStringLiteral("socket"),
                                     QStringLiteral("Use a private absolute socket path."),
                                     QStringLiteral("path"));
@@ -48,13 +54,17 @@ int main(int argc, char **argv)
     const QCommandLineOption recording(
         QStringLiteral("recording"),
         QStringLiteral("Enable explicit keyboard recording in a Hyprland Wayland session."));
-    parser.addOptions({demo, hardwareTest, socket, profilesDir, recording});
+    parser.addOptions({demo, hardwareTest, live, socket, profilesDir, recording});
     parser.process(*app);
 
     const bool demoMode = parser.isSet(demo);
-    const bool physicalMode = parser.isSet(hardwareTest);
-    if (!launch || (demoMode == physicalMode) || !parser.positionalArguments().isEmpty()) {
-        diagnostic << "xkeys requires --demo or --hardware-test. Use --help for usage." << Qt::endl;
+    const bool testOnlyMode = parser.isSet(hardwareTest);
+    const bool liveMode = parser.isSet(live);
+    const int modeCount =
+        static_cast<int>(demoMode) + static_cast<int>(testOnlyMode) + static_cast<int>(liveMode);
+    if (!launch || modeCount != 1 || !parser.positionalArguments().isEmpty()) {
+        diagnostic << "xkeys requires --demo, --hardware-test, or --live. Use --help for usage."
+                   << Qt::endl;
         return 2;
     }
     if (parser.isSet(socket) && parser.value(socket).isEmpty()) {
@@ -62,6 +72,7 @@ int main(int argc, char **argv)
         return 2;
     }
 
+    const bool physicalMode = testOnlyMode || liveMode;
     if (parser.isSet(profilesDir)) {
         QString error;
         const QString resolved =
@@ -73,8 +84,13 @@ int main(int argc, char **argv)
         }
     }
 
-    QGuiApplication::setDesktopFileName(physicalMode ? QStringLiteral("xkeys-test")
-                                                     : QStringLiteral("xkeys-demo"));
+    QString desktopName = QStringLiteral("xkeys-demo");
+    if (testOnlyMode) {
+        desktopName = QStringLiteral("xkeys-test");
+    } else if (liveMode) {
+        desktopName = QStringLiteral("xkeys");
+    }
+    QGuiApplication::setDesktopFileName(desktopName);
 
     xkeys::Controller controller(xkeys::makeCaptureBackend(parser.isSet(recording)),
                                  xkeys::makeShortcutContext());
@@ -85,7 +101,9 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    if (physicalMode) {
+    if (liveMode) {
+        controller.startLive(parser.value(socket), parser.value(profilesDir));
+    } else if (testOnlyMode) {
         controller.startHardwareTest(parser.value(socket), parser.value(profilesDir));
     } else {
         controller.startDemo(parser.value(socket), parser.value(profilesDir));

@@ -46,12 +46,13 @@ class TestSession : public QObject
 
   public:
     TestSession(const QString &profilesDir, std::unique_ptr<pad::DevicePort> port,
-                QObject *parent = nullptr);
+                std::unique_ptr<pad::OutputDevice> output = nullptr, QObject *parent = nullptr);
     ~TestSession() override;
 
     QJsonObject handle(const QLocalSocket &peer, const ipc::Request &request);
     void disconnect(const QLocalSocket &peer);
 
+    Result<void> activate(const ProfileId &profileId, Revision expected);
     Result<void> enterTest(const ProfileId &profileId, Revision expected);
     Result<void> resumeTest();
     Result<void> deactivate();
@@ -67,6 +68,9 @@ class TestSession : public QObject
     QJsonObject profilesReply(const QString &id) const;
     QJsonObject saveProfile(const QString &id, Profile profile, Revision expected);
     QJsonObject editProfile(const ipc::Request &request);
+    void releaseOwnedOutput();
+    void handleOutputWriteFailure(const QString &reason, const QList<int> &preOwned,
+                                  const OutputBatch &failedBatch);
     void onControlEvent(const ControlEvent &event);
     void onDecodeError(const QString &reason);
     void onDeviceLost(const QString &reason);
@@ -75,8 +79,10 @@ class TestSession : public QObject
     QString m_profilesDir;
     ProfileStore m_store;
     std::unique_ptr<pad::DevicePort> m_port;
+    std::unique_ptr<pad::OutputDevice> m_output;
     Remapper m_remapper;
-    std::optional<Profile> m_testedProfile;
+    std::optional<Profile> m_activeProfile;
+    ipc::Mode m_activeIntent = ipc::Mode::Inactive;
     ipc::Snapshot m_state;
     const QLocalSocket *m_owner = nullptr;
 };
@@ -90,7 +96,7 @@ class TestServer : public QObject
   public:
     TestServer(const QString &endpoint, const QString &profilesDir,
                std::unique_ptr<pad::DevicePort> port, PeerAuthorizer authorizer = {},
-               QObject *parent = nullptr);
+               std::unique_ptr<pad::OutputDevice> output = nullptr, QObject *parent = nullptr);
     ~TestServer() override;
 
     QString error() const { return m_error; }

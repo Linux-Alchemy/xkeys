@@ -86,10 +86,26 @@ void Controller::startHardwareTest(const QString &socketPath, const QString &pro
     emit connectionChanged();
 }
 
+void Controller::startLive(const QString &socketPath, const QString &profilesDir)
+{
+    m_profiles.clear();
+    m_selected.reset();
+    emit profilesChanged();
+    setError({});
+    clearRuntime();
+    m_client.start(socketPath, profilesDir, ServiceClient::ServiceMode::Live);
+    emit connectionChanged();
+}
+
 bool Controller::connected() const { return m_client.connected(); }
 bool Controller::hardwareTestMode() const
 {
     return m_client.mode() == ServiceClient::ServiceMode::HardwareTest;
+}
+bool Controller::liveMode() const { return m_client.mode() == ServiceClient::ServiceMode::Live; }
+bool Controller::physicalMode() const
+{
+    return m_client.mode() != ServiceClient::ServiceMode::Demo;
 }
 bool Controller::pending() const { return m_client.pending(); }
 QString Controller::statusText() const { return m_client.statusText(); }
@@ -325,7 +341,7 @@ void Controller::activateSelected()
 
 void Controller::enterTestSelected()
 {
-    if (canChange() && m_selected && hardwareTestMode()) {
+    if (canChange() && m_selected && physicalMode()) {
         m_recording.discard();
         sendRequest(Operation::EnterTest, selectedVersion());
     }
@@ -333,7 +349,7 @@ void Controller::enterTestSelected()
 
 void Controller::resumeTest()
 {
-    if (canChange() && hardwareTestMode()) {
+    if (canChange() && physicalMode()) {
         m_recording.discard();
         if (!m_selected && !m_snapshot.activeId.isEmpty()) {
             setError({});
@@ -379,7 +395,7 @@ void Controller::clearBinding() { updateBinding({}); }
 
 void Controller::simulate(const QString &controlId, bool hold)
 {
-    if (canChange() && !previewing() && !hardwareTestMode()) {
+    if (canChange() && !previewing() && !physicalMode()) {
         const auto action = hold ? QStringLiteral("toggle") : QStringLiteral("tap");
         sendRequest(Operation::Input,
                     {{QStringLiteral("control"), controlId}, {QStringLiteral("action"), action}});
@@ -500,6 +516,7 @@ void Controller::handleReply(const ServiceReply &reply)
 
 void Controller::handleEvent(const ServerEvent &event)
 {
+    const Mode previousMode = m_snapshot.mode;
     m_snapshot = event.snapshot;
     if (m_snapshot.mode != Mode::Edit || selectedProfileId() != m_snapshot.editProfileId) {
         clearEditLease();
@@ -514,7 +531,9 @@ void Controller::handleEvent(const ServerEvent &event)
     case EventKind::StateChanged:
         if (m_snapshot.mode != Mode::Test) {
             m_resolution = {};
-        } else {
+        }
+        if (previousMode != m_snapshot.mode &&
+            (m_snapshot.mode == Mode::Test || m_snapshot.mode == Mode::Active)) {
             setError({});
         }
         break;

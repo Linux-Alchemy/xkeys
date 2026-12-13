@@ -28,7 +28,7 @@ class ServiceClient : public QObject
 
   public:
     enum class State { Disconnected, Connecting, Handshake, Ready };
-    enum class ServiceMode { Demo, HardwareTest };
+    enum class ServiceMode { Demo, HardwareTest, Live };
 
     explicit ServiceClient(QObject *parent = nullptr);
     ~ServiceClient() override;

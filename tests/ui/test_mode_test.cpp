@@ -206,7 +206,8 @@ class UiTestModeTest : public QObject
         // Reply to Hello, then immediately push an async StateChanged event BEFORE Profiles reply.
         sendJson(ipc::successReply(helloReq.value(QStringLiteral("id")).toString(),
                                    {{QStringLiteral("state"), ipc::snapshotToJson(suppressed)},
-                                    {QStringLiteral("profilesDir"), profilesDir}}));
+                                    {QStringLiteral("profilesDir"), profilesDir},
+                                    {QStringLiteral("outputEnabled"), false}}));
         QTRY_VERIFY_WITH_TIMEOUT(peer->canReadLine(), 5000);
         const auto profilesReq = QJsonDocument::fromJson(peer->readLine()).object();
         QCOMPARE(profilesReq.value(QStringLiteral("op")).toString(), QStringLiteral("profiles"));

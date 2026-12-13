@@ -73,7 +73,7 @@ add_library(xkeys_tartarus_device STATIC src/linux/tartarus_device.cpp)
 target_link_libraries(xkeys_tartarus_device PUBLIC xkeys_linux_input PRIVATE PkgConfig::LIBUDEV)
 
 add_library(xkeys_pad_capture STATIC src/linux/event_io.h src/linux/event_io.cpp src/linux/pad_observation.cpp)
-target_link_libraries(xkeys_pad_capture PUBLIC xkeys_tartarus_device PRIVATE PkgConfig::LIBEVDEV)
+target_link_libraries(xkeys_pad_capture PUBLIC xkeys_tartarus_device PRIVATE PkgConfig::LIBEVDEV PkgConfig::LIBUDEV)
 
 add_library(xkeys_session STATIC src/service/session.h src/service/session.cpp)
 target_link_libraries(xkeys_session PUBLIC xkeys_demo xkeys_pad_capture)
@@ -92,8 +92,21 @@ target_link_libraries(xkeys_session_test PRIVATE xkeys_session Qt6::Test)
 add_test(NAME session_test COMMAND xkeys_session_test)
 set_tests_properties(session_test PROPERTIES LABELS session TIMEOUT 30)
 
+add_executable(xkeys_profile_activation_test tests/service/profile_activation_test.cpp)
+target_link_libraries(xkeys_profile_activation_test PRIVATE xkeys_session Qt6::Test)
+add_test(NAME profile_activation COMMAND xkeys_profile_activation_test)
+set_tests_properties(profile_activation PROPERTIES LABELS "activation;output" TIMEOUT 30)
+
 add_executable(xkeys-device-report tools/xkeys-device-report.cpp)
 target_link_libraries(xkeys-device-report PRIVATE xkeys_tartarus_device)
+
+add_executable(xkeys-output-observer tools/xkeys-output-observer.cpp)
+target_link_libraries(xkeys-output-observer PRIVATE xkeys_pad_capture PkgConfig::LIBUDEV PkgConfig::LIBEVDEV)
+
+add_executable(xkeys_output_test tests/integration/output_test.cpp)
+target_link_libraries(xkeys_output_test PRIVATE xkeys_demo xkeys_pad_capture Qt6::Test)
+add_test(NAME output COMMAND xkeys_output_test)
+set_tests_properties(output PROPERTIES LABELS output TIMEOUT 30)
 
 add_executable(xkeys_device_identity_test tests/integration/device_identity_test.cpp)
 target_link_libraries(xkeys_device_identity_test PRIVATE xkeys_tartarus_device Qt6::Test)
@@ -181,7 +194,13 @@ target_link_libraries(xkeys_ui_test_mode_test PRIVATE xkeys_ui xkeys_uiplugin xk
 add_test(NAME ui_test_mode COMMAND xkeys_ui_test_mode_test)
 set_tests_properties(ui_test_mode PROPERTIES LABELS session)
 
-set_tests_properties(ui_demo ui_recording ui_test_mode PROPERTIES TIMEOUT 30
+qt_add_executable(xkeys_ui_profiles_test tests/ui/profiles_test.cpp)
+target_include_directories(xkeys_ui_profiles_test PRIVATE "${PROJECT_SOURCE_DIR}")
+target_link_libraries(xkeys_ui_profiles_test PRIVATE xkeys_ui xkeys_uiplugin xkeys_session Qt6::Test)
+add_test(NAME ui_profiles COMMAND xkeys_ui_profiles_test)
+set_tests_properties(ui_profiles PROPERTIES LABELS activation)
+
+set_tests_properties(ui_demo ui_recording ui_test_mode ui_profiles PROPERTIES TIMEOUT 30
     ENVIRONMENT
         "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORMTHEME=;QT_QUICK_BACKEND=software;QT_FORCE_STDERR_LOGGING=1"
     ENVIRONMENT_MODIFICATION
