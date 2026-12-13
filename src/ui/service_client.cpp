@@ -76,15 +76,14 @@ void ServiceClient::start(const QString &socketPath, const QString &profilesDir,
     m_launched = false;
 
     QString error;
-    m_endpoint = m_mode == ServiceMode::HardwareTest ? serviceEndpoint(socketPath, error)
-                                                     : demoEndpoint(socketPath, error);
+    const bool physical = m_mode != ServiceMode::Demo;
+    m_endpoint = physical ? serviceEndpoint(socketPath, error) : demoEndpoint(socketPath, error);
     if (m_endpoint.isEmpty()) {
         emit transportFailed(error);
         return;
     }
-    m_profilesDir = m_mode == ServiceMode::HardwareTest
-                        ? serviceProfilesDir(profilesDir, socketPath, error)
-                        : demoProfilesDir(profilesDir, socketPath, error);
+    m_profilesDir = physical ? serviceProfilesDir(profilesDir, socketPath, error)
+                             : demoProfilesDir(profilesDir, socketPath, error);
     if (m_profilesDir.isEmpty()) {
         emit transportFailed(error);
         return;
@@ -188,9 +187,12 @@ void ServiceClient::handleSocketError(QLocalSocket::LocalSocketError error)
             m_launched = true;
             const QString service =
                 QCoreApplication::applicationDirPath() + QStringLiteral("/xkeysd");
-            const QString modeFlag = m_mode == ServiceMode::HardwareTest
-                                         ? QStringLiteral("--hardware-test")
-                                         : QStringLiteral("--demo");
+            QString modeFlag = QStringLiteral("--demo");
+            if (m_mode == ServiceMode::HardwareTest) {
+                modeFlag = QStringLiteral("--hardware-test");
+            } else if (m_mode == ServiceMode::Live) {
+                modeFlag = QStringLiteral("--live");
+            }
             if (!QProcess::startDetached(service,
                                          {modeFlag, QStringLiteral("--socket"), m_endpoint,
                                           QStringLiteral("--profiles-dir"), m_profilesDir})) {
@@ -219,7 +221,7 @@ void ServiceClient::readReplies()
         }
 
         ServerEvent serverEvent{};
-        if (m_mode == ServiceMode::HardwareTest &&
+        if (m_mode != ServiceMode::Demo &&
             (m_state == State::Handshake || m_state == State::Ready) &&
             parseEvent(object, serverEvent)) {
             emit eventReceived(serverEvent);
@@ -251,6 +253,22 @@ void ServiceClient::readReplies()
                 fail(QStringLiteral("The service uses a different profiles directory. Stop it or "
                                     "use a separate socket."));
                 return;
+            }
+            if (m_mode != ServiceMode::Demo) {
+                const auto cap = data.value(QStringLiteral("outputEnabled"));
+                if (!cap.isBool()) {
+                    fail(QStringLiteral("Unexpected handshake capability from the service."));
+                    return;
+                }
+                const bool expectOutput = m_mode == ServiceMode::Live;
+                if (cap.toBool() != expectOutput) {
+                    fail(expectOutput
+                             ? QStringLiteral("A Test-only service is already running on this "
+                                              "socket. Stop it before starting --live.")
+                             : QStringLiteral("A Live service is already running on this socket. "
+                                              "Stop it before starting --hardware-test."));
+                    return;
+                }
             }
         }
         const auto decoded = decodeReply(request, data);
@@ -327,9 +345,13 @@ std::optional<ServiceReply> ServiceClient::decodeReply(const Request &request,
     const auto expected = request.args.value(QStringLiteral("expected")).toInteger();
     const bool hasProfileData = returnsProfile(operation);
     const bool hasStateData = !hasProfileData || operation == Operation::Edit;
-    const bool pairedData = operation == Operation::Hello || operation == Operation::Edit ||
-                            operation == Operation::Input;
-    if (data.size() != (pairedData ? 2 : 1) ||
+    const qsizetype expectedSize = [&]() -> qsizetype {
+        if (operation == Operation::Hello) {
+            return m_mode == ServiceMode::Demo ? 2 : 3;
+        }
+        return (operation == Operation::Edit || operation == Operation::Input) ? 2 : 1;
+    }();
+    if (data.size() != expectedSize ||
         (operation == Operation::Hello &&
          data.value(QStringLiteral("profilesDir")) != m_profilesDir)) {
         return std::nullopt;

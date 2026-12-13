@@ -57,6 +57,28 @@ This connects to (or starts) `xkeysd --hardware-test` on `$XDG_RUNTIME_DIR/xkeys
 
 *Process-death boundary:* killing `xkeysd --hardware-test` releases OS `EVIOCGRAB` descriptors and returns the pad to factory input; fail-silent behaviour cannot be promised after service death.
 
+## Phase 4 live virtual keyboard output and neutral observation
+
+After stopping only the Tartarus preset in `input-remapper` (recording the exact restore command first), launch the live editor from a normal desktop terminal:
+
+```sh
+build/dev/bin/xkeys --live --recording
+```
+
+This connects to (or starts) `xkeysd --live` on `$XDG_RUNTIME_DIR/xkeys/service.sock`. Selecting, editing, saving, or running **Test** never opens `/dev/uinput`. Clicking **Activate** acquires the verified Tartarus group, creates the `"xkeys virtual keyboard"` via `/dev/uinput` (autorepeat disabled), and emits shortcuts in binding order with balanced releases.
+
+### Neutral verification procedure
+
+1. **Create or select a temporary trial profile** and verify selecting/saving does not activate it.
+2. **Click Activate** and verify the banner reads `Active: <profile> · Layer 1 · Emitting shortcuts`.
+3. **Inspect exact emitted events** in a separate terminal with the read-only virtual-keyboard observer (reads only `"xkeys virtual keyboard"` on `BUS_VIRTUAL`, never grabs or opens physical keyboards). Standard Linux `udev` rules leave virtual `uinput` event nodes `root:input` without a `uaccess` ACL, so direct evdev observation uses `sudo` (while `xkeys` and `xkeysd` always run as the normal desktop user). Keep window focus on a separate neutral viewer rather than the observer terminal so emitted `Ctrl+C` or `Ctrl+S` chords do not stop or pause the observer:
+   ```sh
+   sudo build/dev/bin/xkeys-output-observer
+   ```
+4. **Verify chords, blanks, and layers in a neutral viewer:** press a bound key, a Blank key (must emit nothing), overlapping chords sharing a modifier, and Layer 2 (`thumb` + bound key, testing both thumb-first and key-first release orders). Confirm exact balanced `Down`/`Up` + `SYN_REPORT` traces in `xkeys-output-observer` and expected delivery in the focused neutral window.
+5. **Editor closure persistence:** close the `xkeys` window while **Active** and confirm pad shortcuts continue working. Reopen `build/dev/bin/xkeys --live --recording` and confirm the Active banner reappears without interrupting mappings.
+6. **Deactivate & handoff:** click **Deactivate** (verifies owned keys release, virtual keyboard closes, and factory behaviour returns), stop the service (`Stop service` or `build/dev/bin/xkeysd --live --stop`), and restore any prior `input-remapper` preset.
+
 ## Start the recording-enabled editor
 
 From the checkout:

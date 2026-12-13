@@ -24,6 +24,8 @@ class Controller : public QObject
 
     Q_PROPERTY(bool connected READ connected NOTIFY connectionChanged)
     Q_PROPERTY(bool hardwareTestMode READ hardwareTestMode NOTIFY connectionChanged)
+    Q_PROPERTY(bool liveMode READ liveMode NOTIFY connectionChanged)
+    Q_PROPERTY(bool physicalMode READ physicalMode NOTIFY connectionChanged)
     Q_PROPERTY(bool pending READ pending NOTIFY pendingChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY connectionChanged)
     Q_PROPERTY(QString errorText READ errorText NOTIFY errorChanged)
@@ -75,9 +77,12 @@ class Controller : public QObject
     ~Controller() override;
     void startDemo(const QString &socketPath = {}, const QString &profilesDir = {});
     void startHardwareTest(const QString &socketPath = {}, const QString &profilesDir = {});
+    void startLive(const QString &socketPath = {}, const QString &profilesDir = {});
 
     bool connected() const;
     bool hardwareTestMode() const;
+    bool liveMode() const;
+    bool physicalMode() const;
     bool pending() const;
     QString statusText() const;
     QString errorText() const;

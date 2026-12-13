@@ -191,8 +191,12 @@ QString requestStop(const QString &path)
         }
         const auto state = data.value(QStringLiteral("state")).toObject();
         const auto profilesDir = data.value(QStringLiteral("profilesDir")).toString();
-        if ((operation == Operation::Hello && (data.size() != 2 || !snapshotFromJson(state) ||
-                                               !QDir::isAbsolutePath(profilesDir))) ||
+        const bool hasOutputCap = data.contains(QStringLiteral("outputEnabled"));
+        const bool validHelloSize =
+            data.size() == 2 || (data.size() == 3 && hasOutputCap &&
+                                 data.value(QStringLiteral("outputEnabled")).isBool());
+        if ((operation == Operation::Hello &&
+             (!validHelloSize || !snapshotFromJson(state) || !QDir::isAbsolutePath(profilesDir))) ||
             (operation == Operation::Stop && !data.isEmpty())) {
             return QStringLiteral("Invalid reply data from the service.");
         }
@@ -265,7 +269,10 @@ int main(int argc, char **argv)
                                   QStringLiteral("Run the synthetic demo."));
     const QCommandLineOption hardwareTest(
         QStringLiteral("hardware-test"),
-        QStringLiteral("Run the physical Tartarus Test service (no output injection)."));
+        QStringLiteral("Run the physical Tartarus Test-only service (no output injection)."));
+    const QCommandLineOption live(
+        QStringLiteral("live"),
+        QStringLiteral("Run the physical Tartarus service with Test and virtual keyboard output."));
     const QCommandLineOption stop(QStringLiteral("stop"), QStringLiteral("Stop the service."));
     const QCommandLineOption socket(QStringLiteral("socket"),
                                     QStringLiteral("Use a private absolute socket path."),
@@ -284,7 +291,8 @@ int main(int argc, char **argv)
     const QCommandLineOption seconds(QStringLiteral("seconds"),
                                      QStringLiteral("Capture duration, 2-15 seconds (default 8)."),
                                      QStringLiteral("seconds"), QStringLiteral("8"));
-    parser.addOptions({demo, hardwareTest, stop, socket, profilesDir, capturePad, label, seconds});
+    parser.addOptions(
+        {demo, hardwareTest, live, stop, socket, profilesDir, capturePad, label, seconds});
     parser.process(app);
 
     if (parser.isSet(label) || parser.isSet(seconds)) {
@@ -293,15 +301,19 @@ int main(int argc, char **argv)
     }
 
     const bool demoMode = parser.isSet(demo);
-    const bool physicalMode = parser.isSet(hardwareTest);
-    if ((demoMode == physicalMode) || !parser.positionalArguments().isEmpty()) {
-        diagnostic << "xkeysd requires --demo or --hardware-test. Use --help for usage."
+    const bool testOnlyMode = parser.isSet(hardwareTest);
+    const bool liveMode = parser.isSet(live);
+    const int modeCount =
+        static_cast<int>(demoMode) + static_cast<int>(testOnlyMode) + static_cast<int>(liveMode);
+    if (modeCount != 1 || !parser.positionalArguments().isEmpty()) {
+        diagnostic << "xkeysd requires --demo, --hardware-test, or --live. Use --help for usage."
                    << Qt::endl;
         return 2;
     }
 
+    const bool physicalMode = testOnlyMode || liveMode;
     if (physicalMode && !xkeys::linux_input::isRegularUser()) {
-        diagnostic << "Run the physical Test service as the normal desktop user." << Qt::endl;
+        diagnostic << "Run the physical service as the normal desktop user." << Qt::endl;
         return 2;
     }
 
@@ -359,7 +371,9 @@ int main(int argc, char **argv)
     }
 
     if (physicalMode) {
-        TestServer server(endpoint, storage, xkeys::pad::createLinuxDevicePort(), sameUserPeer);
+        auto output = liveMode ? xkeys::pad::createLinuxOutputDevice() : nullptr;
+        TestServer server(endpoint, storage, xkeys::pad::createLinuxDevicePort(), sameUserPeer,
+                          std::move(output));
         if (!server.error().isEmpty()) {
             diagnostic << server.error() << Qt::endl;
             return 1;
