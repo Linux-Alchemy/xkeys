@@ -79,6 +79,20 @@ This connects to (or starts) `xkeysd --live` on `$XDG_RUNTIME_DIR/xkeys/service.
 5. **Editor closure persistence:** close the `xkeys` window while **Active** and confirm pad shortcuts continue working. Reopen `build/dev/bin/xkeys --live --recording` and confirm the Active banner reappears without interrupting mappings.
 6. **Deactivate & handoff:** click **Deactivate** (verifies owned keys release, virtual keyboard closes, and factory behaviour returns), stop the service (`Stop service` or `build/dev/bin/xkeysd --live --stop`), and restore any prior `input-remapper` preset.
 
+## Phase 5 bind by feel and shared recording editor
+
+Launch the live editor directly (keyboard recording is enabled by default in `--live`, while `--demo` keeps recording opt-in via `--recording`):
+
+```sh
+build/dev/bin/xkeys --live
+```
+
+1. **Enter Edit:** select a profile and click **Edit**. Confirm virtual output stays closed and the banner reads `Editing <profile> · Bind by feel ready...`. If a Tartarus control is held or another remapper (`input-remapper`) currently grabs the pad (`-EBUSY`), **Edit** fails closed with an actionable hint rather than risking stray live shortcuts; if the pad is unplugged (`NotFound`), **Edit** falls back to mouse-only selection with an honest status note.
+2. **Physical/mouse selection parity:** press physical buttons on the Tartarus V2 (keys, wheel, D-pad, thumb). Confirm each press highlights and selects that exact control in `BindingEditor` identically to clicking it, while emitting **zero** factory or mapped shortcuts to any window.
+3. **Layer 2 independence:** switch **Edit layer** to **Layer 2** and press a physical pad button without holding the thumb button; confirm it selects that control on Layer 2.
+4. **Record, review, cancel, save, clear:** bind one control by feel and one by mouse (recording a chord such as `Ctrl+Alt+E` and a desktop-bound chord), verify bumping a pad key mid-recording or while reviewing a draft does **not** change selection or discard the draft, cancel one change, clear one slot, save another, and verify the active binding only updates after explicitly clicking **Activate** or **Test**.
+5. **Safe Edit exit:** close the editor window while in **Edit** and confirm the service releases pad grabs cleanly and returns to `Inactive` (factory pad restored).
+
 ## Start the recording-enabled editor
 
 From the checkout:

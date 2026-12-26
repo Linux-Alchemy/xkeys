@@ -200,7 +200,13 @@ target_link_libraries(xkeys_ui_profiles_test PRIVATE xkeys_ui xkeys_uiplugin xke
 add_test(NAME ui_profiles COMMAND xkeys_ui_profiles_test)
 set_tests_properties(ui_profiles PROPERTIES LABELS activation)
 
-set_tests_properties(ui_demo ui_recording ui_test_mode ui_profiles PROPERTIES TIMEOUT 30
+qt_add_executable(xkeys_ui_binding_editor_test tests/ui/binding_editor_test.cpp)
+target_include_directories(xkeys_ui_binding_editor_test PRIVATE "${PROJECT_SOURCE_DIR}")
+target_link_libraries(xkeys_ui_binding_editor_test PRIVATE xkeys_ui xkeys_uiplugin xkeys_session Qt6::Test)
+add_test(NAME ui_binding_editor COMMAND xkeys_ui_binding_editor_test)
+set_tests_properties(ui_binding_editor PROPERTIES LABELS editor)
+
+set_tests_properties(ui_demo ui_recording ui_test_mode ui_profiles ui_binding_editor PROPERTIES TIMEOUT 30
     ENVIRONMENT
         "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORMTHEME=;QT_QUICK_BACKEND=software;QT_FORCE_STDERR_LOGGING=1"
     ENVIRONMENT_MODIFICATION

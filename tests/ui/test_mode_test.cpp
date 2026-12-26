@@ -213,7 +213,7 @@ class UiTestModeTest : public QObject
         QCOMPARE(profilesReq.value(QStringLiteral("op")).toString(), QStringLiteral("profiles"));
 
         sendJson(ipc::makeEvent(
-            ipc::ServerEvent{ipc::EventKind::StateChanged, suppressed, std::nullopt, {}}));
+            ipc::ServerEvent{ipc::EventKind::StateChanged, suppressed, std::nullopt, {}, {}}));
         sendJson(ipc::successReply(profilesReq.value(QStringLiteral("id")).toString(),
                                    {{QStringLiteral("profiles"), QJsonArray{}}}));
 

@@ -308,6 +308,9 @@ void TestSession::disconnect(const QLocalSocket &peer)
     m_remapper.reset();
     m_state.output.clear();
     if (m_state.mode == Mode::Edit) {
+        if (m_port) {
+            m_port->release();
+        }
         m_state = {};
         emitStateChanged();
     } else if (m_state.mode == Mode::Test) {
@@ -645,19 +648,52 @@ QJsonObject TestSession::editProfile(const Request &request)
         return errorReply(request.id, profile.error().message);
     }
     const auto &saved = profile.value();
+
+    // Verify neutral pad state or acquire the pad before draining/closing virtual output so
+    // any fallible Conflict rejection (held key or competing grab) leaves prior state untouched.
+    QString editReason;
+    if (m_port && m_port->isAcquired()) {
+        const auto drained = m_port->drainPending();
+        if (!drained) {
+            return errorReply(request.id, drained.error().message);
+        }
+        const auto neutral = m_port->verifyAndCheckNeutral();
+        if (!neutral) {
+            return errorReply(request.id, neutral.error().message);
+        }
+        if (!neutral.value()) {
+            return errorReply(
+                request.id,
+                QStringLiteral("Release all Tartarus controls before entering Edit mode."));
+        }
+        editReason = QStringLiteral(
+            "Bind by feel ready. Press a Tartarus control or click the map to select it.");
+    } else if (m_port) {
+        const auto acquired = m_port->acquire();
+        if (acquired) {
+            editReason = QStringLiteral(
+                "Bind by feel ready. Press a Tartarus control or click the map to select it.");
+        } else if (acquired.error().code == ErrorCode::Conflict) {
+            return errorReply(request.id, acquired.error().message);
+        } else {
+            editReason =
+                QStringLiteral("Bind by feel unavailable (%1). Click controls on the map to edit.")
+                    .arg(acquired.error().message);
+        }
+    }
+
     releaseOwnedOutput();
     if (m_output) {
         m_output->close();
     }
-    if (m_port) {
-        m_port->release();
-    }
+
     m_remapper = {};
     m_activeProfile.reset();
     m_activeIntent = Mode::Inactive;
     m_state = {};
     m_state.mode = Mode::Edit;
     m_state.editProfileId = saved.id;
+    m_state.reason = editReason;
     auto data = stateData();
     data.insert(QStringLiteral("profile"), profileToJson(saved));
     return successReply(request.id, data);
@@ -706,6 +742,9 @@ QJsonObject TestSession::mutate(const Request &request)
             return errorReply(id, removed.error().message);
         }
         if (m_state.mode == Mode::Edit && m_state.editProfileId == profileId) {
+            if (m_port) {
+                m_port->release();
+            }
             m_state = {};
         }
         m_state.output.clear();
@@ -806,11 +845,19 @@ void TestSession::handleOutputWriteFailure(const QString &reason, const QList<in
         m_state.mode = Mode::Fault;
         m_state.reason = reason;
     }
-    emit eventReady(ServerEvent{EventKind::DeviceError, snapshot(), std::nullopt, m_state.reason});
+    emit eventReady(
+        ServerEvent{EventKind::DeviceError, snapshot(), std::nullopt, m_state.reason, {}});
 }
 
 void TestSession::onControlEvent(const ControlEvent &event)
 {
+    if (m_state.mode == Mode::Edit) {
+        if (event.type == ControlEventType::Press && knownControl(event.control)) {
+            emit eventReady(
+                ServerEvent{EventKind::EditSelect, snapshot(), std::nullopt, {}, event.control});
+        }
+        return;
+    }
     if (m_state.mode != Mode::Test && m_state.mode != Mode::Active) {
         return;
     }
@@ -836,20 +883,30 @@ void TestSession::onControlEvent(const ControlEvent &event)
         emitStateChanged();
         return;
     }
-    emit eventReady(ServerEvent{EventKind::TestInput, snapshot(), resolution, {}});
+    emit eventReady(ServerEvent{EventKind::TestInput, snapshot(), resolution, {}, {}});
 }
 
 void TestSession::onDecodeError(const QString &reason)
 {
-    if (m_state.mode != Mode::Test && m_state.mode != Mode::Active) {
+    if (m_state.mode != Mode::Test && m_state.mode != Mode::Active && m_state.mode != Mode::Edit) {
         return;
     }
-    emit eventReady(ServerEvent{EventKind::DeviceError, snapshot(), std::nullopt, reason});
+    emit eventReady(ServerEvent{EventKind::DeviceError, snapshot(), std::nullopt, reason, {}});
 }
 
 void TestSession::onDeviceLost(const QString &reason)
 {
-    if (m_state.mode == Mode::Inactive || m_state.mode == Mode::Edit) {
+    if (m_state.mode == Mode::Inactive) {
+        return;
+    }
+    if (m_state.mode == Mode::Edit) {
+        if (m_port) {
+            m_port->release();
+        }
+        m_state.reason = QStringLiteral(
+            "Tartarus disconnected during Edit. Click controls on the map to keep editing.");
+        emit eventReady(
+            ServerEvent{EventKind::DeviceError, snapshot(), std::nullopt, m_state.reason, {}});
         return;
     }
     releaseOwnedOutput();
@@ -862,12 +919,12 @@ void TestSession::onDeviceLost(const QString &reason)
     m_state.mode = Mode::Fault;
     m_state.output.clear();
     m_state.reason = reason;
-    emit eventReady(ServerEvent{EventKind::DeviceError, snapshot(), std::nullopt, reason});
+    emit eventReady(ServerEvent{EventKind::DeviceError, snapshot(), std::nullopt, reason, {}});
 }
 
 void TestSession::emitStateChanged()
 {
-    emit eventReady(ServerEvent{EventKind::StateChanged, snapshot(), std::nullopt, {}});
+    emit eventReady(ServerEvent{EventKind::StateChanged, snapshot(), std::nullopt, {}, {}});
 }
 
 TestServer::TestServer(const QString &endpoint, const QString &profilesDir,
@@ -998,7 +1055,8 @@ void TestServer::consume(QLocalSocket &socket)
                 before.activeLayer != after.activeLayer ||
                 before.heldControls != after.heldControls || before.ownedKeys != after.ownedKeys;
             if (stateChanged && reply.value(QStringLiteral("ok")).toBool()) {
-                broadcast(ServerEvent{EventKind::StateChanged, after, std::nullopt, {}}, &socket);
+                broadcast(ServerEvent{EventKind::StateChanged, after, std::nullopt, {}, {}},
+                          &socket);
             }
         }
     }
@@ -1006,10 +1064,19 @@ void TestServer::consume(QLocalSocket &socket)
 
 void TestServer::broadcast(const ServerEvent &event, const QLocalSocket *exclude)
 {
+    const bool ownerOnly = event.kind == EventKind::EditSelect;
+    const QLocalSocket *owner = ownerOnly ? m_session.owner() : nullptr;
+    if (ownerOnly && !owner) {
+        return;
+    }
+
     const QJsonObject frame = makeEvent(event);
     const auto peers = m_peers;
     QList<QLocalSocket *> failed;
     for (const auto &peer : peers) {
+        if (ownerOnly && peer.socket != owner) {
+            continue;
+        }
         if (peer.greeted && peer.socket && peer.socket != exclude &&
             peer.socket->state() == QLocalSocket::ConnectedState) {
             if (!sendFrame(*peer.socket, frame)) {

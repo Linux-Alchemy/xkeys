@@ -57,6 +57,7 @@ class TestSession : public QObject
     Result<void> resumeTest();
     Result<void> deactivate();
     ipc::Snapshot snapshot() const;
+    const QLocalSocket *owner() const { return m_owner; }
     void pollReconnect();
 
   signals:
