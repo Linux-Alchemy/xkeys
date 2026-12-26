@@ -230,7 +230,8 @@ void Controller::setConflictAcknowledged(bool acknowledged)
 
 void Controller::beginEdit(const QString &controlId, int layer)
 {
-    if (!canChange() || !editing() || !knownControl(controlId) || layer != m_editLayer) {
+    if (!canChange() || !editing() || m_recording.state() == RecordingSession::State::Draft ||
+        !knownControl(controlId) || layer != m_editLayer) {
         return;
     }
 
@@ -542,6 +543,9 @@ void Controller::handleEvent(const ServerEvent &event)
             m_resolution = {};
         }
         setError(event.error);
+        break;
+    case EventKind::EditSelect:
+        beginEdit(event.controlId, m_editLayer);
         break;
     }
     emit simulationChanged();

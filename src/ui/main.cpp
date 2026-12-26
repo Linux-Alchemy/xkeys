@@ -44,7 +44,8 @@ int main(int argc, char **argv)
         QStringLiteral("Open the physical Tartarus Test-only editor (no output injection)."));
     const QCommandLineOption live(
         QStringLiteral("live"),
-        QStringLiteral("Open the physical Tartarus editor with Test and virtual keyboard output."));
+        QStringLiteral("Open the physical Tartarus editor with keyboard recording, Test, and "
+                       "virtual keyboard output."));
     const QCommandLineOption socket(QStringLiteral("socket"),
                                     QStringLiteral("Use a private absolute socket path."),
                                     QStringLiteral("path"));
@@ -53,7 +54,8 @@ int main(int argc, char **argv)
                                          QStringLiteral("path"));
     const QCommandLineOption recording(
         QStringLiteral("recording"),
-        QStringLiteral("Enable explicit keyboard recording in a Hyprland Wayland session."));
+        QStringLiteral("Enable explicit keyboard recording in --demo or --hardware-test "
+                       "(enabled by default in --live)."));
     parser.addOptions({demo, hardwareTest, live, socket, profilesDir, recording});
     parser.process(*app);
 
@@ -92,7 +94,8 @@ int main(int argc, char **argv)
     }
     QGuiApplication::setDesktopFileName(desktopName);
 
-    xkeys::Controller controller(xkeys::makeCaptureBackend(parser.isSet(recording)),
+    const bool enableRecording = liveMode || parser.isSet(recording);
+    xkeys::Controller controller(xkeys::makeCaptureBackend(enableRecording),
                                  xkeys::makeShortcutContext());
     QQmlApplicationEngine engine;
     engine.setInitialProperties({{QStringLiteral("controller"), QVariant::fromValue(&controller)}});

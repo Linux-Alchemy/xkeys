@@ -443,7 +443,7 @@ class ProfileActivationTest : public QObject
                                       .toInteger();
         QCOMPARE(alphaRev, alpha.revision + 1);
         QCOMPARE(server.session().snapshot().mode, Mode::Edit);
-        QVERIFY(!port->isAcquired());
+        QVERIFY(port->isAcquired());
         QVERIFY(!out->isOpen());
 
         // Stale SaveProfile fails without overwriting the saved revision on disk.
@@ -515,22 +515,42 @@ class ProfileActivationTest : public QObject
         QCOMPARE(snap2->mode, Mode::Active);
         QCOMPARE(snap2->activeId, alpha.id);
 
-        // Edit releases pad/output and claims exclusive edit lease against editor3.
+        // Edit closes output, keeps pad grabbed for bind-by-feel, and claims exclusive edit lease.
         QLocalSocket editor3;
         editor3.connectToServer(socketPath);
         QVERIFY(editor3.waitForConnected(timeoutMs));
         QCOMPARE(sendRequest(editor3, Operation::Hello).value(QStringLiteral("ok")).toBool(), true);
 
+        // Non-neutral Active -> Edit rejects Conflict without dropping Active or closing output.
+        port->neutral = false;
+        const auto nonNeutralEdit =
+            sendRequest(editor2, Operation::Edit, {{QStringLiteral("profileId"), beta.id}});
+        QCOMPARE(nonNeutralEdit.value(QStringLiteral("ok")).toBool(), false);
+        QCOMPARE(server.session().snapshot().mode, Mode::Active);
+        QVERIFY(port->isAcquired());
+        QVERIFY(out->isOpen());
+        port->neutral = true;
+
         QCOMPARE(sendRequest(editor2, Operation::Edit, {{QStringLiteral("profileId"), beta.id}})
                      .value(QStringLiteral("ok"))
                      .toBool(),
                  true);
-        QVERIFY(!port->isAcquired());
+        QVERIFY(port->isAcquired());
         QVERIFY(!out->isOpen());
         // Drain editor3 StateChanged(Edit).
         ServerEvent ev{};
         QVERIFY(parseEvent(receiveFrame(editor3), ev));
         QCOMPARE(ev.snapshot.mode, Mode::Edit);
+
+        // Physical press in Edit emits EditSelect ONLY to editor2 (owner), never output or editor3.
+        out->batches.clear();
+        port->send(QStringLiteral("key05"), ControlEventType::Press);
+        QVERIFY(out->batches.isEmpty());
+        ServerEvent editEv{};
+        QVERIFY(parseEvent(receiveFrame(editor2), editEv));
+        QCOMPARE(editEv.kind, EventKind::EditSelect);
+        QCOMPARE(editEv.controlId, QStringLiteral("key05"));
+        QVERIFY(receiveFrame(editor3, 60).isEmpty());
 
         // Second client cannot Activate while editor2 owns Edit.
         const auto conflict = sendRequest(
@@ -540,16 +560,193 @@ class ProfileActivationTest : public QObject
         QVERIFY(
             conflict.value(QStringLiteral("error")).toString().contains(QStringLiteral("Another")));
 
-        // Deleting the edited profile broadcasts StateChanged(Inactive) to observer editor3.
+        // Deleting the edited profile releases pad grabs and broadcasts StateChanged(Inactive).
         QCOMPARE(sendRequest(editor2, Operation::DeleteProfile,
                              {{QStringLiteral("profileId"), beta.id},
                               {QStringLiteral("expected"), beta.revision}})
                      .value(QStringLiteral("ok"))
                      .toBool(),
                  true);
+        QVERIFY(!port->isAcquired());
         QVERIFY(parseEvent(receiveFrame(editor3), ev));
         QCOMPARE(ev.kind, EventKind::StateChanged);
         QCOMPARE(ev.snapshot.mode, Mode::Inactive);
+    }
+
+    void enforcesEditTransitionsAndProtocolValidation()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString socketPath = dir.filePath(QStringLiteral("service.sock"));
+        const QString profilesDir = dir.filePath(QStringLiteral("profiles"));
+        const Profile alpha =
+            saveProfile(profilesDir, QStringLiteral("11111111-1111-4111-8111-111111111111"),
+                        QStringLiteral("Alpha"), false, {KEY_LEFTCTRL, KEY_E});
+        const Profile beta =
+            saveProfile(profilesDir, QStringLiteral("22222222-2222-4222-8222-222222222222"),
+                        QStringLiteral("Beta"), false, {KEY_LEFTALT, KEY_B});
+
+        auto portPtr = std::make_unique<FakeLivePort>();
+        auto *port = portPtr.get();
+        auto outPtr = std::make_unique<FakeOutputDevice>();
+        auto *out = outPtr.get();
+        TestServer server(socketPath, profilesDir, std::move(portPtr), sameUserPeer,
+                          std::move(outPtr));
+        QVERIFY2(server.error().isEmpty(), qPrintable(server.error()));
+
+        QLocalSocket client;
+        client.connectToServer(socketPath);
+        QVERIFY(client.waitForConnected(timeoutMs));
+        QCOMPARE(sendRequest(client, Operation::Hello).value(QStringLiteral("ok")).toBool(), true);
+
+        // 1. Non-neutral Inactive -> Edit fails closed without acquiring pad.
+        port->neutral = false;
+        QCOMPARE(sendRequest(client, Operation::Edit, {{QStringLiteral("profileId"), alpha.id}})
+                     .value(QStringLiteral("ok"))
+                     .toBool(),
+                 false);
+        QCOMPARE(server.session().snapshot().mode, Mode::Inactive);
+        QVERIFY(!port->isAcquired());
+        port->neutral = true;
+
+        // 2. Competing grab (-EBUSY -> Conflict) Inactive -> Edit fails closed with stop hint.
+        port->acquireError =
+            Error{ErrorCode::Conflict,
+                  QStringLiteral("Tartarus interface 1 is already grabbed. Stop input-remapper.")};
+        const auto busyEdit =
+            sendRequest(client, Operation::Edit, {{QStringLiteral("profileId"), alpha.id}});
+        QCOMPARE(busyEdit.value(QStringLiteral("ok")).toBool(), false);
+        QVERIFY(
+            busyEdit.value(QStringLiteral("error")).toString().contains(QStringLiteral("grabbed")));
+        QCOMPARE(server.session().snapshot().mode, Mode::Inactive);
+        QVERIFY(!port->isAcquired());
+        port->acquireError.reset();
+
+        // 3. Test -> Edit: non-neutral rejects preserving Test; neutral enters Edit keeping grab.
+        QCOMPARE(sendRequest(client, Operation::EnterTest,
+                             {{QStringLiteral("profileId"), alpha.id},
+                              {QStringLiteral("expected"), alpha.revision}})
+                     .value(QStringLiteral("ok"))
+                     .toBool(),
+                 true);
+        QCOMPARE(server.session().snapshot().mode, Mode::Test);
+        port->neutral = false;
+        QCOMPARE(sendRequest(client, Operation::Edit, {{QStringLiteral("profileId"), alpha.id}})
+                     .value(QStringLiteral("ok"))
+                     .toBool(),
+                 false);
+        QCOMPARE(server.session().snapshot().mode, Mode::Test);
+        QVERIFY(port->isAcquired());
+        port->neutral = true;
+        QCOMPARE(sendRequest(client, Operation::Edit, {{QStringLiteral("profileId"), alpha.id}})
+                     .value(QStringLiteral("ok"))
+                     .toBool(),
+                 true);
+        QCOMPARE(server.session().snapshot().mode, Mode::Edit);
+        QVERIFY(port->isAcquired());
+        QVERIFY(!out->isOpen());
+
+        // 4. Edit -> Edit (switch profile): non-neutral rejects preserving alpha; neutral switches.
+        port->neutral = false;
+        QCOMPARE(sendRequest(client, Operation::Edit, {{QStringLiteral("profileId"), beta.id}})
+                     .value(QStringLiteral("ok"))
+                     .toBool(),
+                 false);
+        QCOMPARE(server.session().snapshot().mode, Mode::Edit);
+        QCOMPARE(server.session().snapshot().editProfileId, alpha.id);
+        port->neutral = true;
+        QCOMPARE(sendRequest(client, Operation::Edit, {{QStringLiteral("profileId"), beta.id}})
+                     .value(QStringLiteral("ok"))
+                     .toBool(),
+                 true);
+        QCOMPARE(server.session().snapshot().mode, Mode::Edit);
+        QCOMPARE(server.session().snapshot().editProfileId, beta.id);
+        QVERIFY(port->isAcquired());
+
+        // 5. Suppressed -> Edit: disconnect from Test -> Suppressed; non-neutral keeps Suppressed,
+        // neutral enters Edit keeping grab.
+        QCOMPARE(sendRequest(client, Operation::EnterTest,
+                             {{QStringLiteral("profileId"), alpha.id},
+                              {QStringLiteral("expected"), alpha.revision}})
+                     .value(QStringLiteral("ok"))
+                     .toBool(),
+                 true);
+        client.abort();
+        QCoreApplication::processEvents();
+        QTest::qWait(50);
+        QCOMPARE(server.session().snapshot().mode, Mode::Suppressed);
+        QVERIFY(port->isAcquired());
+
+        QLocalSocket client2;
+        client2.connectToServer(socketPath);
+        QVERIFY(client2.waitForConnected(timeoutMs));
+        QCOMPARE(sendRequest(client2, Operation::Hello).value(QStringLiteral("ok")).toBool(), true);
+        port->neutral = false;
+        QCOMPARE(sendRequest(client2, Operation::Edit, {{QStringLiteral("profileId"), alpha.id}})
+                     .value(QStringLiteral("ok"))
+                     .toBool(),
+                 false);
+        QCOMPARE(server.session().snapshot().mode, Mode::Suppressed);
+        QVERIFY(port->isAcquired());
+        port->neutral = true;
+        QCOMPARE(sendRequest(client2, Operation::Edit, {{QStringLiteral("profileId"), alpha.id}})
+                     .value(QStringLiteral("ok"))
+                     .toBool(),
+                 true);
+        QCOMPARE(server.session().snapshot().mode, Mode::Edit);
+        QVERIFY(port->isAcquired());
+
+        // 6. Fault -> Edit: entering Edit clears Active reconnect intent so reconnect never resumes
+        // output silently.
+        QCOMPARE(sendRequest(client2, Operation::Activate,
+                             {{QStringLiteral("profileId"), alpha.id},
+                              {QStringLiteral("expected"), alpha.revision}})
+                     .value(QStringLiteral("ok"))
+                     .toBool(),
+                 true);
+        QCOMPARE(server.session().snapshot().mode, Mode::Active);
+        port->acquireError =
+            Error{ErrorCode::NotFound, QStringLiteral("No physical Tartarus V2 found.")};
+        port->unplug(QStringLiteral("Tartarus disconnected."));
+        QCOMPARE(server.session().snapshot().mode, Mode::Fault);
+        QCOMPARE(sendRequest(client2, Operation::Edit, {{QStringLiteral("profileId"), beta.id}})
+                     .value(QStringLiteral("ok"))
+                     .toBool(),
+                 true);
+        QCOMPARE(server.session().snapshot().mode, Mode::Edit);
+        QVERIFY(!port->isAcquired());
+        QVERIFY(!out->isOpen());
+        port->acquireError.reset();
+        server.session().pollReconnect();
+        QCOMPARE(server.session().snapshot().mode, Mode::Edit);
+        QVERIFY(!out->isOpen());
+
+        // 7. Protocol parseEvent(EditSelect) rejects non-Edit mode, unknown control, and extra
+        // fields.
+        Snapshot editSnap{};
+        editSnap.mode = Mode::Edit;
+        editSnap.editProfileId = beta.id;
+        Snapshot activeSnap{};
+        activeSnap.mode = Mode::Active;
+        activeSnap.activeId = alpha.id;
+        activeSnap.activeName = alpha.name;
+        activeSnap.activeRevision = alpha.revision;
+
+        ServerEvent parsed{};
+        QVERIFY(!parseEvent(
+            makeEvent(ServerEvent{
+                EventKind::EditSelect, activeSnap, std::nullopt, {}, QStringLiteral("key01")}),
+            parsed));
+        QVERIFY(!parseEvent(
+            makeEvent(ServerEvent{
+                EventKind::EditSelect, editSnap, std::nullopt, {}, QStringLiteral("bogus99")}),
+            parsed));
+        QJsonObject extra = makeEvent(ServerEvent{
+            EventKind::EditSelect, editSnap, std::nullopt, {}, QStringLiteral("key01")});
+        auto data = extra.value(QStringLiteral("data")).toObject();
+        data.insert(QStringLiteral("extra"), true);
+        extra.insert(QStringLiteral("data"), data);
+        QVERIFY(!parseEvent(extra, parsed));
     }
 };
 

@@ -47,7 +47,7 @@ ApplicationWindow {
             if (controller.mode === "Fault")
                 return controller.modeReason.length > 0 ? qsTr("Fault: %1").arg(controller.modeReason) : qsTr("Device fault");
             if (controller.editing)
-                return qsTr("Editing %1 · pad released").arg(controller.selectedProfileName);
+                return controller.modeReason.length > 0 ? qsTr("Editing %1 · %2").arg(controller.selectedProfileName).arg(controller.modeReason) : qsTr("Editing %1 · output off").arg(controller.selectedProfileName);
             if (controller.mode === "Edit")
                 return qsTr("Another editor is editing");
             return controller.modeReason.length > 0 ? controller.modeReason : qsTr("Inactive (factory pad)");
@@ -71,7 +71,7 @@ ApplicationWindow {
             return qsTr("Previewing %1 · Layer %2 · read only. Choose Edit to change bindings or Activate to use this profile.").arg(controller.selectedProfileName).arg(controller.editLayer);
         }
         if (controller.editing)
-            return qsTr("Layer %1: select a button and recording device, click Start recording, then press the shortcut when ready. Save or Cancel explicitly.").arg(controller.editLayer);
+            return controller.physicalMode ? qsTr("Layer %1: click a control or press it on the Tartarus, click Start recording, then press the shortcut on your keyboard. Save or Cancel explicitly.").arg(controller.editLayer) : qsTr("Layer %1: select a button and recording device, click Start recording, then press the shortcut when ready. Save or Cancel explicitly.").arg(controller.editLayer);
         if (controller.physicalMode) {
             if (controller.mode === "Active")
                 return qsTr("Mappings are active on the Tartarus and continue if you close this window. Click Deactivate to restore factory behaviour.");

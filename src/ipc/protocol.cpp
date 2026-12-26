@@ -43,6 +43,7 @@ constexpr std::pair<EventKind, QLatin1StringView> events[] = {
     {EventKind::TestInput, QLatin1StringView("testInput")},
     {EventKind::StateChanged, QLatin1StringView("stateChanged")},
     {EventKind::DeviceError, QLatin1StringView("deviceError")},
+    {EventKind::EditSelect, QLatin1StringView("editSelect")},
 };
 
 bool validId(const QJsonValue &value)
@@ -252,6 +253,8 @@ QJsonObject makeEvent(const ServerEvent &event)
         data.insert(QStringLiteral("resolution"), resolutionToJson(*event.resolution));
     } else if (event.kind == EventKind::DeviceError) {
         data.insert(QStringLiteral("error"), event.error);
+    } else if (event.kind == EventKind::EditSelect) {
+        data.insert(QStringLiteral("control"), event.controlId);
     }
     return {{QStringLiteral("version"), version},
             {QStringLiteral("event"), item == std::end(events) ? QString{} : QString(item->second)},
@@ -294,6 +297,18 @@ bool parseEvent(const QJsonObject &object, ServerEvent &event)
         }
         event.error = errorValue.toString();
         return !event.error.trimmed().isEmpty() && event.error.size() <= maxReasonLength;
+    }
+    case EventKind::EditSelect: {
+        const auto controlValue = data.value(QStringLiteral("control"));
+        if (data.size() != 2 || event.snapshot.mode != Mode::Edit || !controlValue.isString()) {
+            return false;
+        }
+        const QString control = controlValue.toString();
+        if (!knownControl(control)) {
+            return false;
+        }
+        event.controlId = control;
+        return true;
     }
     }
     return false;

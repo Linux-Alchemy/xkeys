@@ -53,13 +53,14 @@ struct Snapshot {
     QString reason;
 };
 
-enum class EventKind { TestInput, StateChanged, DeviceError };
+enum class EventKind { TestInput, StateChanged, DeviceError, EditSelect };
 
 struct ServerEvent {
     EventKind kind = EventKind::StateChanged;
     Snapshot snapshot;
     std::optional<Resolution> resolution;
     QString error;
+    ControlId controlId;
 };
 
 Frame readFrame(QLocalSocket &socket, QJsonObject &object);
