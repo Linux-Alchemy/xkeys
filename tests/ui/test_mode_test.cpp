@@ -1,6 +1,7 @@
 #include "src/core/profile_store.h"
 #include "src/service/session.h"
 #include "src/ui/controller.h"
+#include "src/ui/theme.h"
 
 #include <QGuiApplication>
 #include <QJsonArray>
@@ -103,6 +104,7 @@ class UiTestModeTest : public QObject
                              std::move(outPtr));
         QVERIFY2(server.error().isEmpty(), qPrintable(server.error()));
 
+        Theme theme;
         Controller controller;
         QQmlApplicationEngine engine;
         QStringList warnings;
@@ -113,7 +115,8 @@ class UiTestModeTest : public QObject
                     }
                 });
         engine.setInitialProperties(
-            {{QStringLiteral("controller"), QVariant::fromValue(&controller)}});
+            {{QStringLiteral("controller"), QVariant::fromValue(&controller)},
+             {QStringLiteral("theme"), QVariant::fromValue(&theme)}});
         engine.loadFromModule(QStringLiteral("XKeys"), QStringLiteral("Main"));
         QVERIFY(!engine.rootObjects().isEmpty());
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());

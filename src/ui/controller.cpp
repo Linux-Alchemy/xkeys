@@ -31,6 +31,7 @@ Controller::Controller(std::unique_ptr<CaptureBackend> capture,
 {
     connect(&m_client, &ServiceClient::stateChanged, this, [this] {
         emit connectionChanged();
+        emit errorChanged();
         emit profileChanged();
         emit controlLabelsChanged();
         emit recordingChanged();
@@ -96,6 +97,14 @@ bool Controller::liveMode() const { return m_client.mode() == ServiceClient::Ser
 bool Controller::pending() const { return m_client.pending(); }
 QString Controller::statusText() const { return m_client.statusText(); }
 QString Controller::errorText() const { return m_error; }
+
+QString Controller::visibleErrorText() const
+{
+    if (!connected() && m_error == QStringLiteral("The service disconnected.")) {
+        return {};
+    }
+    return m_error;
+}
 QString Controller::modeReason() const { return m_snapshot.reason; }
 
 QString Controller::selectedControl() const
@@ -112,6 +121,27 @@ QString Controller::bindingLabel() const
                                        : m_recording.savedChordLabel(editBinding().chord);
     }
     return m_resolution.label;
+}
+
+QString Controller::actionLabel() const
+{
+    if (editing()) {
+        if (m_editControl.isEmpty() || (thumbLayer() && isLayerControl(m_editControl))) {
+            return {};
+        }
+        return editBinding().label;
+    }
+    if (!m_selected || m_resolution.control.isEmpty() || m_resolution.layerControl ||
+        m_resolution.layer < 1 || m_resolution.layer > 2 || m_selected->id != m_snapshot.activeId ||
+        m_selected->revision != m_snapshot.activeRevision) {
+        return {};
+    }
+    if (m_selected->thumbLayer && isLayerControl(m_resolution.control)) {
+        return {};
+    }
+    return m_selected->layers.at(static_cast<std::size_t>(m_resolution.layer - 1))
+        .value(m_resolution.control)
+        .label;
 }
 
 int Controller::selectedLayer() const { return editing() ? m_editLayer : m_resolution.layer; }
@@ -204,6 +234,24 @@ QVariantMap Controller::controlLabels() const
                               ? QStringLiteral("Layer 2")
                               : m_recording.savedChordLabel(entry.value().chord);
         labels.insert(entry.key(), text);
+    }
+    return labels;
+}
+
+QVariantMap Controller::controlActionLabels() const
+{
+    if (!connected() || !m_selected) {
+        return {};
+    }
+
+    const int layer = editing() || previewing() ? m_editLayer : m_snapshot.activeLayer;
+    const auto &bindings = m_selected->layers.at(static_cast<std::size_t>(layer - 1));
+    QVariantMap labels;
+    for (auto entry = bindings.cbegin(); entry != bindings.cend(); ++entry) {
+        if (!entry.value().label.isEmpty() &&
+            !(m_selected->thumbLayer && isLayerControl(entry.key()))) {
+            labels.insert(entry.key(), entry.value().label);
+        }
     }
     return labels;
 }

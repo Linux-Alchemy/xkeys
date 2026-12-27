@@ -2,24 +2,36 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.Material
 import QtQuick.Layouts
 import XKeys
 
 ApplicationWindow {
     id: root
+
     required property Controller controller
+    required property Theme theme
+
     readonly property bool bindingTransaction: controller.recordingBusy || controller.recordingState === "Draft" || controller.recordingState === "Saving"
+    readonly property bool showWorkspace: controller.connected && (controller.hasProfile || controller.activeProfileId.length > 0)
+
     onActiveChanged: controller.setWindowActive(active && visible)
     onVisibleChanged: controller.setWindowActive(active && visible)
     onClosing: controller.cancelDraft()
+
     objectName: "mainWindow"
     visible: true
     title: root.controller.liveMode ? qsTr("xkeys") : qsTr("Xkeys Demo")
-    width: 1180
-    height: 880
-    minimumWidth: 1000
-    minimumHeight: 780
-    color: "#141b23"
+    width: 1120
+    height: 820
+    minimumWidth: 880
+    minimumHeight: 680
+    color: root.theme.background
+
+    Material.theme: root.theme.light ? Material.Light : Material.Dark
+    Material.accent: root.theme.accent
+    Material.background: root.theme.background
+    Material.foreground: root.theme.foreground
 
     function controlName(id: string): string {
         for (let index = 0; index < controller.controls.length; ++index) {
@@ -38,7 +50,7 @@ ApplicationWindow {
     }
     function bannerText(): string {
         if (!controller.connected)
-            return qsTr("Disconnected");
+            return "";
         if (controller.liveMode) {
             if (controller.mode === "Active")
                 return qsTr("Active: %1 · Layer %2 · Emitting shortcuts").arg(controller.activeProfileName).arg(controller.activeLayer);
@@ -52,6 +64,8 @@ ApplicationWindow {
                 return controller.modeReason.length > 0 ? qsTr("Editing %1 · %2").arg(controller.selectedProfileName).arg(controller.modeReason) : qsTr("Editing %1 · output off").arg(controller.selectedProfileName);
             if (controller.mode === "Edit")
                 return qsTr("Another editor is editing");
+            if (!controller.hasProfile && controller.activeProfileId.length === 0)
+                return "";
             return controller.modeReason.length > 0 ? controller.modeReason : qsTr("Inactive (factory pad)");
         }
         if (controller.activeProfileId.length > 0)
@@ -60,7 +74,7 @@ ApplicationWindow {
             return qsTr("Editing %1 · output off").arg(controller.selectedProfileName);
         if (controller.mode === "Edit")
             return qsTr("Another editor is editing");
-        return qsTr("No active demo profile");
+        return "";
     }
     function guidanceText(): string {
         if (!controller.connected)
@@ -90,45 +104,126 @@ ApplicationWindow {
 
     component AppText: Text {
         textFormat: Text.PlainText
-        color: "#c5cdd6"
-        font.pixelSize: 13
+        color: root.theme.foreground
+        font.pixelSize: Math.max(11, root.theme.textSize + 1)
         wrapMode: Text.Wrap
     }
     component ActionButton: Button {
-        palette.button: "#293541"
-        palette.buttonText: "#e5e9f0"
+        id: actionButton
+
+        contentItem: Label {
+            textFormat: Text.PlainText
+            text: actionButton.text
+            font: actionButton.font
+            color: actionButton.highlighted ? root.theme.accentForeground : (!actionButton.enabled ? root.theme.muted : root.theme.foreground)
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
+        background: Rectangle {
+            implicitWidth: 88
+            implicitHeight: 36
+            color: actionButton.highlighted ? root.theme.accent : (actionButton.down ? root.theme.selection : (actionButton.hovered ? root.theme.surfaceHover : root.theme.surface))
+            border.color: actionButton.activeFocus ? root.theme.foreground : (actionButton.highlighted ? root.theme.accent : root.theme.border)
+            border.width: (actionButton.highlighted || actionButton.activeFocus) ? 2 : 1
+            radius: Math.min(4, root.theme.radius)
+            opacity: (actionButton.enabled || actionButton.highlighted) ? 1.0 : 0.45
+        }
+    }
+    component AppDialog: Dialog {
+        id: appDialog
+
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        enter: Transition {}
+        exit: Transition {}
+        padding: 18
+        Material.background: root.theme.surface
+        Material.foreground: root.theme.foreground
+        Overlay.modal: Rectangle {
+            color: Qt.alpha(root.theme.light ? root.theme.foreground : root.theme.background, 0.45)
+        }
+        background: Rectangle {
+            color: root.theme.surface
+            border.color: root.theme.border
+            radius: root.theme.radius
+        }
+        header: Item {
+            implicitWidth: dialogTitle.implicitWidth + 36
+            implicitHeight: dialogTitle.implicitHeight + 24
+            Text {
+                id: dialogTitle
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.leftMargin: 18
+                anchors.rightMargin: 18
+                anchors.topMargin: 16
+                textFormat: Text.PlainText
+                text: appDialog.title
+                color: root.theme.foreground
+                font.pixelSize: Math.max(15, root.theme.textSize + 4)
+                font.bold: true
+                elide: Text.ElideRight
+            }
+        }
+        footer: DialogButtonBox {
+            standardButtons: Dialog.Ok | Dialog.Cancel
+            padding: 14
+            spacing: 10
+            background: Rectangle {
+                color: "transparent"
+            }
+            delegate: ActionButton {}
+            onAccepted: appDialog.accept()
+            onRejected: appDialog.reject()
+        }
     }
 
     ColumnLayout {
         id: windowContent
 
         anchors.fill: parent
-        anchors.margins: 24
-        spacing: 14
-        ToolTip.toolTip.contentItem: Text {
-            textFormat: Text.PlainText
-            text: windowContent.ToolTip.toolTip.text
-            color: "#e5e9f0"
+        anchors.margins: 22
+        spacing: 12
+        ToolTip.toolTip.contentItem: Item {
+            implicitWidth: Math.min(tipMetrics.advanceWidth + 4, 320)
+            implicitHeight: tipText.implicitHeight
+
+            TextMetrics {
+                id: tipMetrics
+                font: tipText.font
+                text: tipText.text
+            }
+            Text {
+                id: tipText
+                width: parent.width
+                textFormat: Text.PlainText
+                text: windowContent.ToolTip.toolTip.text
+                color: root.theme.foreground
+                font.pixelSize: Math.max(11, root.theme.textSize)
+                wrapMode: Text.Wrap
+            }
         }
         ToolTip.toolTip.background: Rectangle {
-            color: "#1c2630"
-            border.color: "#43505e"
-            radius: 3
+            color: root.theme.surface
+            border.color: root.theme.border
+            radius: Math.min(4, root.theme.radius)
         }
 
         RowLayout {
             Layout.fillWidth: true
-            spacing: 16
+            spacing: 14
             AppText {
                 text: "xkeys"
-                font.pixelSize: 30
+                font.pixelSize: Math.max(22, root.theme.textSize + 16)
                 font.bold: true
-                color: "#f0f3f6"
+                color: root.theme.foreground
             }
             AppText {
                 text: root.controller.liveMode ? qsTr("PHYSICAL REMAPPER") : (root.controller.recordingAvailable ? qsTr("RECORDING EDITOR / PAD OUTPUT SIMULATED") : qsTr("DEMO / SIMULATED CONTROLS"))
-                color: root.controller.liveMode && root.controller.mode === "Active" ? "#9ad5b5" : "#8dd4e8"
-                font.pixelSize: 12
+                color: root.controller.liveMode && root.controller.mode === "Active" ? root.theme.green : root.theme.accent
+                font.pixelSize: Math.max(10, root.theme.textSize)
                 font.letterSpacing: 1
             }
             Item {
@@ -138,11 +233,12 @@ ApplicationWindow {
                 implicitWidth: 8
                 implicitHeight: 8
                 radius: 4
-                color: root.controller.connected ? "#9ad5b5" : "#d6b17e"
+                color: root.controller.connected ? root.theme.green : root.theme.orange
             }
             AppText {
                 objectName: "connectionStatus"
                 text: root.controller.connected ? qsTr("Connected") : root.controller.statusText
+                color: root.controller.connected ? root.theme.muted : root.theme.orange
             }
         }
 
@@ -153,6 +249,7 @@ ApplicationWindow {
                 id: profileSelector
                 objectName: "profileSelector"
                 Layout.fillWidth: true
+                implicitHeight: 38
                 model: root.controller.profiles
                 textRole: "name"
                 valueRole: "id"
@@ -160,10 +257,16 @@ ApplicationWindow {
                 displayText: currentIndex < 0 ? qsTr("Choose a profile") : currentText
                 enabled: root.controller.connected && !root.controller.pending && !root.bindingTransaction
                 onActivated: root.controller.selectProfile(currentValue)
+                background: Rectangle {
+                    color: root.theme.surface
+                    border.color: profileSelector.activeFocus ? root.theme.accent : root.theme.border
+                    border.width: profileSelector.activeFocus ? 2 : 1
+                    radius: Math.min(4, root.theme.radius)
+                }
                 contentItem: Text {
                     textFormat: Text.PlainText
                     text: profileSelector.displayText
-                    color: "#e5e9f0"
+                    color: root.theme.foreground
                     verticalAlignment: Text.AlignVCenter
                     leftPadding: 10
                     rightPadding: profileSelector.indicator.width + 8
@@ -180,7 +283,7 @@ ApplicationWindow {
                     contentItem: Text {
                         textFormat: Text.PlainText
                         text: profileDelegate.modelData.name
-                        color: "#e5e9f0"
+                        color: root.theme.foreground
                         elide: Text.ElideRight
                         verticalAlignment: Text.AlignVCenter
                     }
@@ -211,6 +314,7 @@ ApplicationWindow {
             ActionButton {
                 objectName: "activateButton"
                 text: qsTr("Activate")
+                highlighted: root.controller.mode === "Active"
                 enabled: root.controller.hasProfile && root.controller.connected && !root.controller.pending && !root.bindingTransaction
                 onClicked: root.controller.activateSelected()
             }
@@ -218,6 +322,7 @@ ApplicationWindow {
                 objectName: "testButton"
                 visible: root.controller.liveMode
                 text: qsTr("Test")
+                highlighted: root.controller.mode === "Test"
                 enabled: root.controller.hasProfile && root.controller.connected && !root.controller.pending && !root.bindingTransaction
                 onClicked: root.controller.enterTestSelected()
             }
@@ -231,6 +336,7 @@ ApplicationWindow {
             ActionButton {
                 objectName: "editProfileButton"
                 text: qsTr("Edit")
+                highlighted: root.controller.editing
                 enabled: root.controller.hasProfile && root.controller.connected && !root.controller.pending && !root.bindingTransaction && !root.controller.editing
                 onClicked: root.controller.editSelected()
             }
@@ -244,7 +350,7 @@ ApplicationWindow {
                 objectName: "activeProfileBanner"
                 Layout.fillWidth: true
                 text: root.bannerText()
-                color: root.controller.mode === "Fault" ? "#f0bd98" : (root.controller.mode === "Suppressed" ? "#d6b17e" : (root.controller.activeProfileId.length > 0 ? "#9ad5b5" : "#aab6c3"))
+                color: root.controller.mode === "Fault" ? root.theme.orange : (root.controller.mode === "Suppressed" ? root.theme.yellow : (root.controller.activeProfileId.length > 0 ? root.theme.green : root.theme.muted))
                 horizontalAlignment: Text.AlignRight
             }
         }
@@ -258,7 +364,6 @@ ApplicationWindow {
                 objectName: "holdMode"
                 text: qsTr("Hold controls")
                 enabled: !root.controller.pending
-                palette.windowText: "#c5cdd6"
                 onClicked: {
                     if (!checked && root.controller.heldControls.length > 0)
                         root.controller.releaseAll();
@@ -267,6 +372,7 @@ ApplicationWindow {
             AppText {
                 Layout.fillWidth: true
                 text: holdMode.checked ? qsTr("Click to press and hold; click again to release. Wheel arrows always tap.") : qsTr("Click a control to tap its binding.")
+                color: root.theme.muted
             }
             ActionButton {
                 objectName: "releaseAllButton"
@@ -282,6 +388,7 @@ ApplicationWindow {
             spacing: 10
             AppText {
                 text: root.controller.previewing ? qsTr("Preview layer") : qsTr("Edit layer")
+                color: root.theme.muted
             }
             ActionButton {
                 objectName: "editLayerOneButton"
@@ -303,7 +410,6 @@ ApplicationWindow {
                 text: qsTr("Hold thumb for Layer 2")
                 checked: root.controller.thumbLayer
                 enabled: !root.controller.pending && !root.bindingTransaction
-                palette.windowText: "#c5cdd6"
                 onClicked: {
                     root.controller.setThumbLayer(checked);
                     checked = Qt.binding(() => root.controller.thumbLayer);
@@ -313,136 +419,248 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 visible: root.controller.editing
                 text: root.controller.recordingState === "Draft" ? qsTr("Switching layers discards this unsaved draft.") : (!root.controller.thumbLayer ? qsTr("Enable the thumb control to use Layer 2 during playback.") : qsTr("The thumb switches layers; it does not send a shortcut."))
-                color: "#aab6c3"
+                color: root.theme.muted
             }
         }
 
         AppText {
             Layout.fillWidth: true
             objectName: "profileGuidance"
+            visible: root.showWorkspace
             text: root.guidanceText()
-            color: "#aab6c3"
+            color: root.theme.muted
         }
 
-        RowLayout {
+        Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 24
-            Keypad {
-                objectName: "keypad"
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                Layout.maximumHeight: 420
-                Layout.alignment: Qt.AlignVCenter
-                controls: root.controller.controls
-                selectedControl: root.controller.connected && !root.controller.previewing ? root.controller.selectedControl : ""
-                heldControls: root.controller.previewing ? [] : root.controller.heldControls
-                controlLabels: root.controller.controlLabels
-                ready: root.controller.connected && !root.controller.pending && !root.bindingTransaction && (root.controller.editing || ((root.controller.mode === "Active" || root.controller.mode === "Test") && !root.controller.previewing))
-                onControlPressed: controlId => {
-                    if (root.controller.editing)
-                        root.controller.selectControl(controlId);
-                    else if (!root.controller.liveMode)
-                        root.controller.simulate(controlId, holdMode.checked);
-                }
-            }
-            ColumnLayout {
-                Layout.preferredWidth: root.controller.editing ? 370 : 235
-                Layout.fillHeight: root.controller.editing
-                Layout.alignment: Qt.AlignVCenter
-                spacing: 10
-                BindingEditor {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    Layout.maximumHeight: 650
-                    visible: root.controller.editing
-                    controller: root.controller
-                    targetName: root.controlName(root.controller.selectedControl)
-                }
-                AppText {
-                    objectName: "profilePreviewSummary"
-                    visible: root.controller.previewing
-                    Layout.fillWidth: true
-                    text: root.controller.thumbLayer ? qsTr("Saved bindings · Layer %1\nThumb control: hold for Layer 2.").arg(root.controller.editLayer) : qsTr("Saved bindings · Layer %1\nThumb layer switching is off.").arg(root.controller.editLayer)
-                    color: "#8dd4e8"
-                }
-                Rectangle {
-                    objectName: "activeLiveCard"
-                    visible: root.controller.liveMode && root.controller.mode === "Active" && !root.controller.editing && !root.controller.previewing
-                    Layout.fillWidth: true
-                    color: "#1c2630"
-                    border.color: "#9ad5b5"
-                    radius: 3
-                    implicitHeight: 165
-                    ColumnLayout {
-                        anchors.fill: parent
-                        anchors.margins: 16
-                        spacing: 8
-                        AppText {
-                            text: qsTr("ACTIVE PROFILE")
-                            color: "#9ad5b5"
-                            font.pixelSize: 12
-                            font.letterSpacing: 1.2
-                        }
-                        AppText {
-                            Layout.fillWidth: true
-                            text: root.controller.activeProfileName
-                            color: "#e5e9f0"
-                            font.pixelSize: 18
-                            font.bold: true
-                        }
-                        AppText {
-                            Layout.fillWidth: true
-                            text: qsTr("Layer %1 · Emitting shortcuts to focused window.").arg(root.controller.activeLayer)
-                            color: "#c5cdd6"
-                        }
-                        AppText {
-                            Layout.fillWidth: true
-                            text: qsTr("Closing this window leaves active mappings running.")
-                            color: "#8f9baa"
-                            font.pixelSize: 12
-                        }
+
+            Rectangle {
+                objectName: "emptyStateCard"
+                anchors.centerIn: parent
+                visible: root.controller.connected && !root.showWorkspace
+                width: Math.min(parent.width - 40, 480)
+                implicitHeight: emptyStateColumn.implicitHeight + 44
+                color: root.theme.surface
+                border.color: root.theme.border
+                radius: root.theme.radius
+
+                ColumnLayout {
+                    id: emptyStateColumn
+                    anchors.fill: parent
+                    anchors.margins: 22
+                    spacing: 12
+
+                    AppText {
+                        Layout.fillWidth: true
+                        text: root.controller.profiles.length > 0 ? qsTr("Select a profile to inspect or edit") : qsTr("Create your first Tartarus profile")
+                        font.pixelSize: Math.max(16, root.theme.textSize + 5)
+                        font.bold: true
+                        color: root.theme.foreground
+                    }
+                    AppText {
+                        Layout.fillWidth: true
+                        text: root.controller.profiles.length > 0 ? qsTr("Choose a saved profile above, then explicitly Activate, Test, or Edit it. Opening the editor never activates mappings.") : qsTr("New profiles start with two blank layers. Nothing is grabbed or emitted until you explicitly choose Edit, Test, or Activate.")
+                        color: root.theme.muted
+                    }
+                    ActionButton {
+                        visible: root.controller.profiles.length === 0
+                        text: qsTr("New profile")
+                        highlighted: true
+                        enabled: root.controller.connected && !root.controller.pending && !root.bindingTransaction
+                        onClicked: newProfileDialog.open()
                     }
                 }
-                TestPopup {
-                    visible: !root.controller.editing && !root.controller.previewing && !(root.controller.liveMode && root.controller.mode === "Active")
+            }
+
+            Rectangle {
+                objectName: "disconnectedCard"
+                anchors.centerIn: parent
+                visible: !root.controller.connected
+                width: Math.min(parent.width - 40, 480)
+                implicitHeight: disconnectedColumn.implicitHeight + 44
+                color: root.theme.surface
+                border.color: root.theme.border
+                radius: root.theme.radius
+
+                ColumnLayout {
+                    id: disconnectedColumn
+                    anchors.fill: parent
+                    anchors.margins: 22
+                    spacing: 12
+
+                    AppText {
+                        Layout.fillWidth: true
+                        text: root.controller.liveMode ? qsTr("Background service is not running") : qsTr("Demo service is not running")
+                        font.pixelSize: Math.max(16, root.theme.textSize + 5)
+                        font.bold: true
+                        color: root.theme.foreground
+                    }
+                    AppText {
+                        Layout.fillWidth: true
+                        text: root.controller.liveMode ? qsTr("Start the service to manage profiles, test the Tartarus, or activate mappings.") : qsTr("Start the demo service to test profiles and simulated controls.")
+                        color: root.theme.muted
+                    }
+                    ActionButton {
+                        objectName: "reconnectButton"
+                        text: root.controller.liveMode ? qsTr("Start service") : qsTr("Start demo")
+                        highlighted: true
+                        enabled: !root.controller.pending
+                        onClicked: root.controller.reconnectService()
+                    }
+                }
+            }
+
+            RowLayout {
+                anchors.fill: parent
+                visible: root.showWorkspace
+                spacing: 22
+                Keypad {
+                    objectName: "keypad"
+                    theme: root.theme
                     Layout.fillWidth: true
-                    controlId: root.controller.selectedControl
-                    controlName: root.controlName(root.controller.selectedControl)
-                    bindingLabel: root.controller.bindingLabel
-                    activeLayer: root.controller.selectedLayer
-                    blank: root.controller.blank
-                    connected: root.controller.connected
+                    Layout.fillHeight: true
+                    Layout.maximumHeight: 420
+                    Layout.alignment: Qt.AlignVCenter
+                    controls: root.controller.controls
+                    selectedControl: root.controller.connected && !root.controller.previewing ? root.controller.selectedControl : ""
+                    heldControls: root.controller.previewing ? [] : root.controller.heldControls
+                    controlLabels: root.controller.controlLabels
+                    controlActionLabels: root.controller.controlActionLabels
                     editing: root.controller.editing
-                    physicalTest: root.controller.liveMode
+                    ready: root.controller.connected && !root.controller.pending && !root.bindingTransaction && (root.controller.editing || ((root.controller.mode === "Active" || root.controller.mode === "Test") && !root.controller.previewing))
+                    onControlPressed: controlId => {
+                        if (root.controller.editing)
+                            root.controller.selectControl(controlId);
+                        else if (!root.controller.liveMode)
+                            root.controller.simulate(controlId, holdMode.checked);
+                    }
                 }
-                AppText {
-                    Layout.fillWidth: true
-                    visible: !root.controller.editing && !root.controller.previewing
-                    text: qsTr("Held output: %1").arg(root.controller.connected ? root.controller.heldOutputLabel : qsTr("None"))
-                    color: "#8dd4e8"
-                }
-                AppText {
-                    visible: !root.controller.editing && !root.controller.previewing && !root.controller.liveMode
-                    text: qsTr("SIMULATED TRANSITIONS")
-                    font.pixelSize: 11
-                    font.letterSpacing: 1
-                }
-                ScrollView {
-                    visible: !root.controller.editing && !root.controller.previewing && !root.controller.liveMode
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 95
-                    clip: true
-                    contentWidth: availableWidth
-                    TextArea {
-                        objectName: "outputEvents"
-                        readOnly: true
-                        text: root.controller.outputEvents.join("\n")
-                        wrapMode: TextEdit.Wrap
-                        color: "#c5cdd6"
-                        font.pixelSize: 12
-                        background: Rectangle {
-                            color: "#1c2630"
+                ColumnLayout {
+                    Layout.preferredWidth: root.controller.editing ? 350 : 240
+                    Layout.fillHeight: root.controller.editing
+                    Layout.alignment: Qt.AlignVCenter
+                    spacing: 10
+                    BindingEditor {
+                        theme: root.theme
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        Layout.maximumHeight: 620
+                        visible: root.controller.editing
+                        controller: root.controller
+                        targetName: root.controlName(root.controller.selectedControl)
+                    }
+                    Rectangle {
+                        objectName: "profilePreviewCard"
+                        visible: root.controller.previewing
+                        Layout.fillWidth: true
+                        color: root.theme.surface
+                        border.color: root.theme.border
+                        radius: root.theme.radius
+                        implicitHeight: previewCardColumn.implicitHeight + 28
+                        ColumnLayout {
+                            id: previewCardColumn
+                            anchors.fill: parent
+                            anchors.margins: 14
+                            spacing: 6
+                            AppText {
+                                text: qsTr("READ-ONLY PREVIEW")
+                                color: root.theme.muted
+                                font.pixelSize: Math.max(10, root.theme.textSize - 1)
+                                font.letterSpacing: 1.2
+                            }
+                            AppText {
+                                objectName: "profilePreviewSummary"
+                                Layout.fillWidth: true
+                                text: root.controller.thumbLayer ? qsTr("Saved bindings · Layer %1\nThumb control: hold for Layer 2.").arg(root.controller.editLayer) : qsTr("Saved bindings · Layer %1\nThumb layer switching is off.").arg(root.controller.editLayer)
+                                color: root.theme.foreground
+                            }
+                        }
+                    }
+                    Rectangle {
+                        objectName: "activeLiveCard"
+                        visible: root.controller.liveMode && root.controller.mode === "Active" && !root.controller.editing && !root.controller.previewing
+                        Layout.fillWidth: true
+                        color: root.theme.surface
+                        border.color: root.theme.green
+                        radius: root.theme.radius
+                        implicitHeight: activeCardColumn.implicitHeight + 32
+                        ColumnLayout {
+                            id: activeCardColumn
+                            anchors.fill: parent
+                            anchors.margins: 16
+                            spacing: 8
+                            AppText {
+                                text: qsTr("ACTIVE PROFILE")
+                                color: root.theme.green
+                                font.pixelSize: Math.max(10, root.theme.textSize - 1)
+                                font.letterSpacing: 1.2
+                            }
+                            AppText {
+                                Layout.fillWidth: true
+                                text: root.controller.activeProfileName
+                                color: root.theme.foreground
+                                font.pixelSize: Math.max(15, root.theme.textSize + 5)
+                                font.bold: true
+                            }
+                            AppText {
+                                Layout.fillWidth: true
+                                text: qsTr("Layer %1 · Emitting shortcuts to focused window.").arg(root.controller.activeLayer)
+                                color: root.theme.foreground
+                            }
+                            AppText {
+                                Layout.fillWidth: true
+                                text: qsTr("Closing this window leaves active mappings running.")
+                                color: root.theme.muted
+                                font.pixelSize: Math.max(10, root.theme.textSize - 1)
+                            }
+                        }
+                    }
+                    TestPopup {
+                        theme: root.theme
+                        visible: !root.controller.editing && !root.controller.previewing && !(root.controller.liveMode && root.controller.mode === "Active")
+                        Layout.fillWidth: true
+                        controlId: root.controller.selectedControl
+                        controlName: root.controlName(root.controller.selectedControl)
+                        actionLabel: root.controller.actionLabel
+                        bindingLabel: root.controller.bindingLabel
+                        activeLayer: root.controller.selectedLayer
+                        blank: root.controller.blank
+                        connected: root.controller.connected
+                        editing: root.controller.editing
+                        physicalTest: root.controller.liveMode
+                    }
+                    AppText {
+                        Layout.fillWidth: true
+                        visible: !root.controller.editing && !root.controller.previewing
+                        text: qsTr("Held output: %1").arg(root.controller.connected ? root.controller.heldOutputLabel : qsTr("None"))
+                        color: root.theme.accent
+                    }
+                    AppText {
+                        visible: !root.controller.editing && !root.controller.previewing && !root.controller.liveMode
+                        text: qsTr("SIMULATED TRANSITIONS")
+                        color: root.theme.muted
+                        font.pixelSize: Math.max(10, root.theme.textSize - 2)
+                        font.letterSpacing: 1
+                    }
+                    ScrollView {
+                        visible: !root.controller.editing && !root.controller.previewing && !root.controller.liveMode
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 95
+                        clip: true
+                        contentWidth: availableWidth
+                        TextArea {
+                            objectName: "outputEvents"
+                            readOnly: true
+                            text: root.controller.outputEvents.join("\n")
+                            wrapMode: TextEdit.Wrap
+                            color: root.theme.foreground
+                            font.pixelSize: Math.max(10, root.theme.textSize - 1)
+                            background: Rectangle {
+                                color: root.theme.surface
+                                border.color: root.theme.border
+                                radius: Math.min(4, root.theme.radius)
+                            }
                         }
                     }
                 }
@@ -453,8 +671,16 @@ ApplicationWindow {
             objectName: "errorMessage"
             Layout.fillWidth: true
             visible: text.length > 0
-            text: root.controller.errorText
-            color: "#f0bd98"
+            text: root.controller.visibleErrorText
+            color: root.theme.orange
+        }
+        AppText {
+            objectName: "themeStatus"
+            Layout.fillWidth: true
+            visible: root.theme.statusText.length > 0
+            text: root.theme.statusText
+            color: root.theme.muted
+            font.pixelSize: Math.max(10, root.theme.textSize - 1)
         }
         RowLayout {
             Layout.fillWidth: true
@@ -462,15 +688,8 @@ ApplicationWindow {
             AppText {
                 Layout.fillWidth: true
                 text: root.controller.liveMode ? qsTr("Live mode: Active emits shortcuts via xkeys virtual keyboard; Test suppresses input without injecting.") : (root.controller.recordingAvailable ? qsTr("Pad output is simulated. Recording captures only the chosen keyboard.") : qsTr("Simulation only. Your physical keypad is untouched."))
-                color: "#8f9baa"
-                font.pixelSize: 12
-            }
-            ActionButton {
-                objectName: "reconnectButton"
-                text: root.controller.liveMode ? qsTr("Start service") : qsTr("Start demo")
-                visible: !root.controller.connected
-                enabled: !root.controller.pending
-                onClicked: root.controller.reconnectService()
+                color: root.theme.muted
+                font.pixelSize: Math.max(10, root.theme.textSize - 1)
             }
             ActionButton {
                 objectName: "stopButton"
@@ -481,14 +700,10 @@ ApplicationWindow {
         }
     }
 
-    Dialog {
+    AppDialog {
         id: newProfileDialog
         objectName: "newProfileDialog"
-        anchors.centerIn: Overlay.overlay
-        implicitWidth: 360
         title: qsTr("New blank profile")
-        modal: true
-        standardButtons: Dialog.Ok | Dialog.Cancel
         onOpened: {
             newName.text = "";
             newName.forceActiveFocus();
@@ -498,18 +713,14 @@ ApplicationWindow {
             id: newName
             onAccepted: newProfileDialog.accept()
             objectName: "newProfileName"
-            width: 300
+            implicitWidth: 320
             placeholderText: qsTr("Profile name")
             maximumLength: 80
         }
     }
-    Dialog {
+    AppDialog {
         id: renameDialog
-        anchors.centerIn: Overlay.overlay
-        implicitWidth: 360
         title: qsTr("Rename profile")
-        modal: true
-        standardButtons: Dialog.Ok | Dialog.Cancel
         onOpened: {
             renameInput.text = root.controller.selectedProfileName;
             renameInput.forceActiveFocus();
@@ -518,24 +729,25 @@ ApplicationWindow {
         TextField {
             id: renameInput
             onAccepted: renameDialog.accept()
-            width: 300
+            implicitWidth: 320
             maximumLength: 80
         }
     }
-    Dialog {
+    AppDialog {
         id: deleteDialog
         objectName: "deleteProfileDialog"
-        anchors.centerIn: Overlay.overlay
-        implicitWidth: 360
         title: qsTr("Delete profile?")
-        modal: true
-        standardButtons: Dialog.Ok | Dialog.Cancel
         onAccepted: root.controller.deleteSelected()
-        Label {
-            textFormat: Text.PlainText
-            width: 300
-            text: qsTr("Delete “%1” and all its saved bindings?").arg(root.controller.selectedProfileName)
-            wrapMode: Text.Wrap
+        Item {
+            implicitWidth: 320
+            implicitHeight: deleteConfirmLabel.implicitHeight
+            Label {
+                id: deleteConfirmLabel
+                textFormat: Text.PlainText
+                width: parent.width
+                text: qsTr("Delete “%1” and all its saved bindings?").arg(root.controller.selectedProfileName)
+                wrapMode: Text.Wrap
+            }
         }
     }
 }

@@ -103,23 +103,6 @@ bool validXkbField(const QString &value, bool allowListAndVariant)
     });
 }
 
-QString resolveTrustedHyprctl()
-{
-    static const std::array candidates{
-        QStringLiteral("/usr/bin/hyprctl"),
-        QStringLiteral("/usr/local/bin/hyprctl"),
-    };
-    for (const auto &candidate : candidates) {
-        const QByteArray encoded = QFile::encodeName(candidate);
-        struct stat metadata{};
-        if (::stat(encoded.constData(), &metadata) == 0 && S_ISREG(metadata.st_mode) &&
-            (metadata.st_mode & (S_IWGRP | S_IWOTH)) == 0 && QFileInfo(candidate).isExecutable()) {
-            return candidate;
-        }
-    }
-    return {};
-}
-
 std::optional<LayoutNames> readLayout(const QJsonObject &object)
 {
     LayoutNames names;
@@ -600,6 +583,23 @@ class HyprlandContext final : public ShortcutContext
 };
 
 } // namespace
+
+QString resolveTrustedHyprctl()
+{
+    static const std::array candidates{
+        QStringLiteral("/usr/bin/hyprctl"),
+        QStringLiteral("/usr/local/bin/hyprctl"),
+    };
+    for (const auto &candidate : candidates) {
+        const QByteArray encoded = QFile::encodeName(candidate);
+        struct stat metadata{};
+        if (::stat(encoded.constData(), &metadata) == 0 && S_ISREG(metadata.st_mode) &&
+            (metadata.st_mode & (S_IWGRP | S_IWOTH)) == 0 && QFileInfo(candidate).isExecutable()) {
+            return candidate;
+        }
+    }
+    return {};
+}
 
 std::unique_ptr<ShortcutContext> makeShortcutContext()
 {

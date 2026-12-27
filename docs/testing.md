@@ -92,6 +92,21 @@ build/dev/bin/xkeys --live
 4. **Record, review, cancel, save, clear:** bind one control by feel and one by mouse (recording a chord such as `Ctrl+Alt+E` and a desktop-bound chord), verify bumping a pad key mid-recording or while reviewing a draft does **not** change selection or discard the draft, cancel one change, clear one slot, save another, and verify the active binding only updates after explicitly clicking **Activate** or **Test**.
 5. **Safe Edit exit:** close the editor window while in **Edit** and confirm the service releases pad grabs cleanly and returns to `Inactive` (factory pad restored).
 
+## Phase 6 Omarchy theme, typography, and layout
+
+Launch the live editor on an Omarchy desktop:
+
+```sh
+build/dev/bin/xkeys --live
+```
+
+1. **Clean empty state:** before choosing a profile, confirm the keypad is hidden, the empty-state card appears cleanly, and no `"Inactive (factory pad)"` banner clutters the top-right bar.
+2. **Active mode highlights:** choose a profile and step through **Edit**, **Test**, and **Activate**. Confirm the current mode button carries a solid accent highlight matching **Layer 1** / **Layer 2**, while **Deactivate** stays unhighlighted.
+3. **Action labels and selection vs. press contrast:** confirm controls with a saved action label show the action name prominently with the key number secondary. In **Edit**, confirm a selected control shows the crisp accent border + top bar; in **Test**, confirm physically holding a control fills the tile solidly and `TestPopup` displays the action label and shortcut.
+4. **Live Omarchy theme switch:** while the editor is open (and optionally while a profile is **Active** or in **Test**), switch Omarchy themes between a dark theme (e.g. Matte Black) and a light theme (e.g. Catppuccin Latte) via `omarchy-theme-set` (or the Omarchy theme menu). Confirm window background, surfaces, borders, text contrast, and button highlights update immediately without restarting `xkeys`, losing the selected profile, or dropping the active Tartarus session.
+5. **Hyprland rounding & font size:** confirm corners match your Hyprland `decoration:rounding` setting (sharp `0` on default Omarchy, rounded when Hyprland rounding is non-zero and reloaded), and that resizing the window down to `880×680` keeps all buttons, D-pad targets, wheel controls, and `BindingEditor` readable without clipping.
+6. **Clean disconnect state:** click **Stop service** and confirm the UI shows a single disconnected state card and top-right status indicator without repeating `"Disconnected"` across multiple banners.
+
 ## Start the recording-enabled editor
 
 From the checkout:
