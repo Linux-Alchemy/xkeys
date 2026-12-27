@@ -13,6 +13,7 @@
 #include <libudev.h>
 #include <poll.h>
 #include <sys/ioctl.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -24,12 +25,52 @@ namespace xkeys::linux_input
 namespace
 {
 constexpr int wordBits = sizeof(unsigned long) * CHAR_BIT;
-using Udev = std::unique_ptr<udev, decltype(&udev_unref)>;
-using Enumeration = std::unique_ptr<udev_enumerate, decltype(&udev_enumerate_unref)>;
-using Device = std::unique_ptr<udev_device, decltype(&udev_device_unref)>;
+using Udev = UdevPtr;
+using Enumeration = UdevEnumeratePtr;
+using Device = UdevDevicePtr;
 } // namespace
 
+void UdevDeleter::operator()(udev *context) const
+{
+    if (context) {
+        udev_unref(context);
+    }
+}
+
+void UdevEnumerateDeleter::operator()(udev_enumerate *enumerator) const
+{
+    if (enumerator) {
+        udev_enumerate_unref(enumerator);
+    }
+}
+
+void UdevDeviceDeleter::operator()(udev_device *device) const
+{
+    if (device) {
+        udev_device_unref(device);
+    }
+}
+
+void UdevMonitorDeleter::operator()(udev_monitor *monitor) const
+{
+    if (monitor) {
+        udev_monitor_unref(monitor);
+    }
+}
+
 bool isRegularUser() { return getuid() != 0 && geteuid() == getuid(); }
+
+void disableCoreDumps()
+{
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+    return;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+    return;
+#endif
+#endif
+    (void)prctl(PR_SET_DUMPABLE, 0);
+}
 
 bool isEventName(QStringView name)
 {
@@ -126,12 +167,12 @@ CharDeviceInfo inspectCharDevice(const QString &path, quint64 expectedDeviceNumb
 Result<void>
 enumerateUsbInputNodes(const std::function<void(udev_device *node, udev_device *usb)> &visitor)
 {
-    const Udev context(udev_new(), udev_unref);
+    const Udev context(udev_new());
     if (!context) {
         return Result<void>::failure(ErrorCode::Io,
                                      QStringLiteral("Cannot initialize input metadata discovery."));
     }
-    const Enumeration enumeration(udev_enumerate_new(context.get()), udev_enumerate_unref);
+    const Enumeration enumeration(udev_enumerate_new(context.get()));
     if (!enumeration || udev_enumerate_add_match_subsystem(enumeration.get(), "input") < 0 ||
         udev_enumerate_scan_devices(enumeration.get()) < 0) {
         return Result<void>::failure(ErrorCode::Io,
@@ -150,10 +191,12 @@ enumerateUsbInputNodes(const std::function<void(udev_device *node, udev_device *
             return Result<void>::failure(ErrorCode::Invalid,
                                          QStringLiteral("Too many input nodes to verify safely."));
         }
-        const Device node(udev_device_new_from_syspath(context.get(), syspath), udev_device_unref);
+        const Device node(udev_device_new_from_syspath(context.get(), syspath));
         if (!node) {
-            return Result<void>::failure(
-                ErrorCode::Io, QStringLiteral("Input topology changed. Refresh discovery."));
+            // Skip transient nodes that vanished mid-scan (for example an unrelated hot-unplugged
+            // device); if a required Tartarus or keyboard interface vanished, group discovery will
+            // detect the missing interface and fail closed.
+            continue;
         }
         auto *usb = udev_device_get_parent_with_subsystem_devtype(node.get(), "usb", "usb_device");
         if (usb) {

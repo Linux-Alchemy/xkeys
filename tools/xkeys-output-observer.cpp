@@ -1,5 +1,5 @@
 #include "linux/evdev_group.h"
-#include "linux/event_io.h"
+#include "linux/uinput_output.h"
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
@@ -55,32 +55,7 @@ class FdGuard
     int m_fd = -1;
 };
 
-struct UdevDeleter {
-    void operator()(udev *ctx) const
-    {
-        if (ctx) {
-            udev_unref(ctx);
-        }
-    }
-};
-
-struct EnumDeleter {
-    void operator()(udev_enumerate *enumerator) const
-    {
-        if (enumerator) {
-            udev_enumerate_unref(enumerator);
-        }
-    }
-};
-
-struct DeviceDeleter {
-    void operator()(udev_device *device) const
-    {
-        if (device) {
-            udev_device_unref(device);
-        }
-    }
-};
+constexpr int maxSyncSteps = 128;
 
 struct EvdevDeleter {
     void operator()(libevdev *device) const
@@ -99,11 +74,11 @@ struct VirtualKeyboardNode {
 xkeys::Result<VirtualKeyboardNode> findVirtualKeyboardNode()
 {
     using Found = xkeys::Result<VirtualKeyboardNode>;
-    std::unique_ptr<udev, UdevDeleter> ctx(udev_new());
+    xkeys::linux_input::UdevPtr ctx(udev_new());
     if (!ctx) {
         return Found::failure(xkeys::ErrorCode::Io, QStringLiteral("Cannot initialize libudev."));
     }
-    std::unique_ptr<udev_enumerate, EnumDeleter> enumerator(udev_enumerate_new(ctx.get()));
+    xkeys::linux_input::UdevEnumeratePtr enumerator(udev_enumerate_new(ctx.get()));
     if (!enumerator || udev_enumerate_add_match_subsystem(enumerator.get(), "input") < 0 ||
         udev_enumerate_scan_devices(enumerator.get()) < 0) {
         return Found::failure(xkeys::ErrorCode::Io, QStringLiteral("Cannot scan input devices."));
@@ -122,8 +97,7 @@ xkeys::Result<VirtualKeyboardNode> findVirtualKeyboardNode()
         if (!syspath) {
             continue;
         }
-        std::unique_ptr<udev_device, DeviceDeleter> node(
-            udev_device_new_from_syspath(ctx.get(), syspath));
+        xkeys::linux_input::UdevDevicePtr node(udev_device_new_from_syspath(ctx.get(), syspath));
         if (!node) {
             continue;
         }
@@ -196,6 +170,11 @@ int main(int argc, char **argv)
         }
     }
 
+    if (!xkeys::linux_input::isRegularUser()) {
+        err << "Run xkeys-output-observer as the normal desktop user, never with sudo." << Qt::endl;
+        return 2;
+    }
+
     if (!installSignals()) {
         err << "Cannot install signal handlers." << Qt::endl;
         return 1;
@@ -214,9 +193,10 @@ int main(int argc, char **argv)
         const int openErr = errno;
         err << "Cannot open " << node.value().path << " for reading: " << std::strerror(openErr)
             << Qt::endl;
-        if (openErr == EACCES && xkeys::linux_input::isRegularUser()) {
-            err << "Virtual uinput event nodes are root:input without uaccess; run with sudo or "
-                   "verify delivery in a Wayland viewer."
+        if (openErr == EACCES) {
+            err << "Virtual uinput event nodes are not readable by this user. Verify keystroke "
+                   "delivery in a neutral Wayland viewer (for example wev) instead of running "
+                   "unprivileged build binaries as root."
                 << Qt::endl;
         }
         return 1;
@@ -276,8 +256,11 @@ int main(int argc, char **argv)
             }
             if (rc == LIBEVDEV_READ_STATUS_SYNC) {
                 out << "SYN_DROPPED" << Qt::endl;
-                while (libevdev_next_event(dev.get(), LIBEVDEV_READ_FLAG_SYNC, &ev) ==
-                       LIBEVDEV_READ_STATUS_SYNC) {
+                for (int step = 0; step < maxSyncSteps && !stopRequested; ++step) {
+                    if (libevdev_next_event(dev.get(), LIBEVDEV_READ_FLAG_SYNC, &ev) !=
+                        LIBEVDEV_READ_STATUS_SYNC) {
+                        break;
+                    }
                 }
                 continue;
             }

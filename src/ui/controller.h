@@ -23,14 +23,13 @@ class Controller : public QObject
     QML_UNCREATABLE("Created by the application")
 
     Q_PROPERTY(bool connected READ connected NOTIFY connectionChanged)
-    Q_PROPERTY(bool hardwareTestMode READ hardwareTestMode NOTIFY connectionChanged)
     Q_PROPERTY(bool liveMode READ liveMode NOTIFY connectionChanged)
-    Q_PROPERTY(bool physicalMode READ physicalMode NOTIFY connectionChanged)
     Q_PROPERTY(bool pending READ pending NOTIFY pendingChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY connectionChanged)
     Q_PROPERTY(QString errorText READ errorText NOTIFY errorChanged)
     Q_PROPERTY(QString modeReason READ modeReason NOTIFY simulationChanged)
     Q_PROPERTY(QString selectedControl READ selectedControl NOTIFY resolutionChanged)
+    Q_PROPERTY(bool selectedIsLayerControl READ selectedIsLayerControl NOTIFY resolutionChanged)
     Q_PROPERTY(QString bindingLabel READ bindingLabel NOTIFY resolutionChanged)
     Q_PROPERTY(int selectedLayer READ selectedLayer NOTIFY resolutionChanged)
     Q_PROPERTY(bool blank READ blank NOTIFY resolutionChanged)
@@ -45,7 +44,7 @@ class Controller : public QObject
     Q_PROPERTY(QString activeProfileName READ activeProfileName NOTIFY simulationChanged)
     Q_PROPERTY(QString mode READ mode NOTIFY simulationChanged)
     Q_PROPERTY(bool editing READ editing NOTIFY simulationChanged)
-    Q_PROPERTY(bool previewing READ previewing NOTIFY recordingChanged)
+    Q_PROPERTY(bool previewing READ previewing NOTIFY profileChanged)
     Q_PROPERTY(int activeLayer READ activeLayer NOTIFY simulationChanged)
     Q_PROPERTY(QStringList heldControls READ heldControls NOTIFY simulationChanged)
     Q_PROPERTY(QString heldOutputLabel READ heldOutputLabel NOTIFY simulationChanged)
@@ -65,7 +64,7 @@ class Controller : public QObject
     Q_PROPERTY(bool conflictsChecked READ conflictsChecked NOTIFY recordingChanged)
     Q_PROPERTY(QString conflictCheckNote READ conflictCheckNote NOTIFY recordingChanged)
     Q_PROPERTY(bool conflictAcknowledged READ conflictAcknowledged NOTIFY recordingChanged)
-    Q_PROPERTY(QVariantMap controlLabels READ controlLabels NOTIFY recordingChanged)
+    Q_PROPERTY(QVariantMap controlLabels READ controlLabels NOTIFY controlLabelsChanged)
     Q_PROPERTY(QString draftActionLabel READ draftActionLabel WRITE setDraftActionLabel NOTIFY
                    recordingChanged)
     Q_PROPERTY(int recordingRemainingSeconds READ recordingRemainingSeconds NOTIFY recordingChanged)
@@ -76,18 +75,16 @@ class Controller : public QObject
                QObject *parent = nullptr);
     ~Controller() override;
     void startDemo(const QString &socketPath = {}, const QString &profilesDir = {});
-    void startHardwareTest(const QString &socketPath = {}, const QString &profilesDir = {});
     void startLive(const QString &socketPath = {}, const QString &profilesDir = {});
 
     bool connected() const;
-    bool hardwareTestMode() const;
     bool liveMode() const;
-    bool physicalMode() const;
     bool pending() const;
     QString statusText() const;
     QString errorText() const;
     QString modeReason() const;
     QString selectedControl() const;
+    bool selectedIsLayerControl() const;
     QString bindingLabel() const;
     int selectedLayer() const;
     bool blank() const;
@@ -150,8 +147,8 @@ class Controller : public QObject
     Q_INVOKABLE void simulate(const QString &controlId, bool hold);
     Q_INVOKABLE void releaseAll();
     Q_INVOKABLE void selectControl(const QString &controlId);
-    Q_INVOKABLE void stopDemo();
-    Q_INVOKABLE void reconnectDemo();
+    Q_INVOKABLE void stopService();
+    Q_INVOKABLE void reconnectService();
 
   signals:
     void connectionChanged();
@@ -162,8 +159,11 @@ class Controller : public QObject
     void profileChanged();
     void simulationChanged();
     void recordingChanged();
+    void controlLabelsChanged();
 
   private:
+    void start(ServiceClient::ServiceMode mode, const QString &socketPath,
+               const QString &profilesDir);
     void setError(const QString &error);
     void sendRequest(ipc::Operation operation, const QJsonObject &args = {});
     void sendAfterLeavingEdit(ipc::Operation operation, const QJsonObject &args = {});

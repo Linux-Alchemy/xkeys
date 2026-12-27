@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -12,7 +14,7 @@ ApplicationWindow {
     onClosing: controller.cancelDraft()
     objectName: "mainWindow"
     visible: true
-    title: root.controller.liveMode ? qsTr("xkeys") : (root.controller.hardwareTestMode ? qsTr("Xkeys Physical Test") : qsTr("Xkeys Demo"))
+    title: root.controller.liveMode ? qsTr("xkeys") : qsTr("Xkeys Demo")
     width: 1180
     height: 880
     minimumWidth: 1000
@@ -37,7 +39,7 @@ ApplicationWindow {
     function bannerText(): string {
         if (!controller.connected)
             return qsTr("Disconnected");
-        if (controller.physicalMode) {
+        if (controller.liveMode) {
             if (controller.mode === "Active")
                 return qsTr("Active: %1 · Layer %2 · Emitting shortcuts").arg(controller.activeProfileName).arg(controller.activeLayer);
             if (controller.mode === "Test")
@@ -62,17 +64,15 @@ ApplicationWindow {
     }
     function guidanceText(): string {
         if (!controller.connected)
-            return controller.physicalMode ? qsTr("Start service to reconnect.") : qsTr("Start demo to reconnect.");
+            return controller.liveMode ? qsTr("Start service to reconnect.") : qsTr("Start demo to reconnect.");
         if (controller.previewing) {
             if (controller.liveMode)
                 return qsTr("Previewing %1 · Layer %2 · read only. Choose Activate, Test, or Edit explicitly.").arg(controller.selectedProfileName).arg(controller.editLayer);
-            if (controller.hardwareTestMode)
-                return qsTr("Previewing %1 · Layer %2 · read only. Choose Edit to change bindings or Test to acquire the pad.").arg(controller.selectedProfileName).arg(controller.editLayer);
             return qsTr("Previewing %1 · Layer %2 · read only. Choose Edit to change bindings or Activate to use this profile.").arg(controller.selectedProfileName).arg(controller.editLayer);
         }
         if (controller.editing)
-            return controller.physicalMode ? qsTr("Layer %1: click a control or press it on the Tartarus, click Start recording, then press the shortcut on your keyboard. Save or Cancel explicitly.").arg(controller.editLayer) : qsTr("Layer %1: select a button and recording device, click Start recording, then press the shortcut when ready. Save or Cancel explicitly.").arg(controller.editLayer);
-        if (controller.physicalMode) {
+            return controller.liveMode ? qsTr("Layer %1: click a control or press it on the Tartarus, click Start recording, then press the shortcut on your keyboard. Save or Cancel explicitly.").arg(controller.editLayer) : qsTr("Layer %1: select a button and recording device, click Start recording, then press the shortcut when ready. Save or Cancel explicitly.").arg(controller.editLayer);
+        if (controller.liveMode) {
             if (controller.mode === "Active")
                 return qsTr("Mappings are active on the Tartarus and continue if you close this window. Click Deactivate to restore factory behaviour.");
             if (controller.mode === "Test")
@@ -81,7 +81,7 @@ ApplicationWindow {
                 return qsTr("The pad remains grabbed and suppressed. Click Resume Test, Activate, or Deactivate to restore factory behaviour.");
             if (controller.mode === "Fault")
                 return qsTr("Waiting for the Tartarus to reconnect with all controls released, or click Deactivate to stop.");
-            return controller.liveMode ? qsTr("Create or choose a profile, then explicitly Activate, Test, or Edit.") : qsTr("Create or choose a profile, then click Test to acquire the Tartarus or Edit to record bindings.");
+            return qsTr("Create or choose a profile, then explicitly Activate, Test, or Edit.");
         }
         if (controller.mode === "Active")
             return qsTr("Filled controls are held. The result and transitions come from the running demo.");
@@ -100,9 +100,21 @@ ApplicationWindow {
     }
 
     ColumnLayout {
+        id: windowContent
+
         anchors.fill: parent
         anchors.margins: 24
         spacing: 14
+        ToolTip.toolTip.contentItem: Text {
+            textFormat: Text.PlainText
+            text: windowContent.ToolTip.toolTip.text
+            color: "#e5e9f0"
+        }
+        ToolTip.toolTip.background: Rectangle {
+            color: "#1c2630"
+            border.color: "#43505e"
+            radius: 3
+        }
 
         RowLayout {
             Layout.fillWidth: true
@@ -114,7 +126,7 @@ ApplicationWindow {
                 color: "#f0f3f6"
             }
             AppText {
-                text: root.controller.liveMode ? qsTr("PHYSICAL REMAPPER") : (root.controller.hardwareTestMode ? qsTr("PHYSICAL TEST / NO OUTPUT INJECTED") : (root.controller.recordingAvailable ? qsTr("RECORDING EDITOR / PAD OUTPUT SIMULATED") : qsTr("DEMO / SIMULATED CONTROLS")))
+                text: root.controller.liveMode ? qsTr("PHYSICAL REMAPPER") : (root.controller.recordingAvailable ? qsTr("RECORDING EDITOR / PAD OUTPUT SIMULATED") : qsTr("DEMO / SIMULATED CONTROLS"))
                 color: root.controller.liveMode && root.controller.mode === "Active" ? "#9ad5b5" : "#8dd4e8"
                 font.pixelSize: 12
                 font.letterSpacing: 1
@@ -148,6 +160,31 @@ ApplicationWindow {
                 displayText: currentIndex < 0 ? qsTr("Choose a profile") : currentText
                 enabled: root.controller.connected && !root.controller.pending && !root.bindingTransaction
                 onActivated: root.controller.selectProfile(currentValue)
+                contentItem: Text {
+                    textFormat: Text.PlainText
+                    text: profileSelector.displayText
+                    color: "#e5e9f0"
+                    verticalAlignment: Text.AlignVCenter
+                    leftPadding: 10
+                    rightPadding: profileSelector.indicator.width + 8
+                    elide: Text.ElideRight
+                }
+                delegate: ItemDelegate {
+                    id: profileDelegate
+
+                    required property var modelData
+                    required property int index
+
+                    width: profileSelector.width
+                    highlighted: profileSelector.highlightedIndex === index
+                    contentItem: Text {
+                        textFormat: Text.PlainText
+                        text: profileDelegate.modelData.name
+                        color: "#e5e9f0"
+                        elide: Text.ElideRight
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
             }
             ActionButton {
                 objectName: "newProfileButton"
@@ -173,21 +210,20 @@ ApplicationWindow {
             spacing: 10
             ActionButton {
                 objectName: "activateButton"
-                visible: !root.controller.hardwareTestMode
                 text: qsTr("Activate")
                 enabled: root.controller.hasProfile && root.controller.connected && !root.controller.pending && !root.bindingTransaction
                 onClicked: root.controller.activateSelected()
             }
             ActionButton {
                 objectName: "testButton"
-                visible: root.controller.physicalMode
+                visible: root.controller.liveMode
                 text: qsTr("Test")
                 enabled: root.controller.hasProfile && root.controller.connected && !root.controller.pending && !root.bindingTransaction
                 onClicked: root.controller.enterTestSelected()
             }
             ActionButton {
                 objectName: "resumeTestButton"
-                visible: root.controller.physicalMode && (root.controller.mode === "Suppressed" || root.controller.mode === "Fault")
+                visible: root.controller.liveMode && (root.controller.mode === "Suppressed" || root.controller.mode === "Fault")
                 text: qsTr("Resume Test")
                 enabled: root.controller.connected && !root.controller.pending && !root.bindingTransaction
                 onClicked: root.controller.resumeTest()
@@ -215,7 +251,7 @@ ApplicationWindow {
 
         RowLayout {
             Layout.fillWidth: true
-            visible: !root.controller.physicalMode && root.controller.connected && root.controller.mode === "Active" && !root.controller.previewing
+            visible: !root.controller.liveMode && root.controller.connected && root.controller.mode === "Active" && !root.controller.previewing
             spacing: 10
             CheckBox {
                 id: holdMode
@@ -306,7 +342,7 @@ ApplicationWindow {
                 onControlPressed: controlId => {
                     if (root.controller.editing)
                         root.controller.selectControl(controlId);
-                    else if (!root.controller.physicalMode)
+                    else if (!root.controller.liveMode)
                         root.controller.simulate(controlId, holdMode.checked);
                 }
             }
@@ -378,7 +414,7 @@ ApplicationWindow {
                     blank: root.controller.blank
                     connected: root.controller.connected
                     editing: root.controller.editing
-                    physicalTest: root.controller.physicalMode
+                    physicalTest: root.controller.liveMode
                 }
                 AppText {
                     Layout.fillWidth: true
@@ -387,13 +423,13 @@ ApplicationWindow {
                     color: "#8dd4e8"
                 }
                 AppText {
-                    visible: !root.controller.editing && !root.controller.previewing && !root.controller.physicalMode
+                    visible: !root.controller.editing && !root.controller.previewing && !root.controller.liveMode
                     text: qsTr("SIMULATED TRANSITIONS")
                     font.pixelSize: 11
                     font.letterSpacing: 1
                 }
                 ScrollView {
-                    visible: !root.controller.editing && !root.controller.previewing && !root.controller.physicalMode
+                    visible: !root.controller.editing && !root.controller.previewing && !root.controller.liveMode
                     Layout.fillWidth: true
                     Layout.preferredHeight: 95
                     clip: true
@@ -425,22 +461,22 @@ ApplicationWindow {
             spacing: 12
             AppText {
                 Layout.fillWidth: true
-                text: root.controller.liveMode ? qsTr("Live mode: Active emits shortcuts via xkeys virtual keyboard; Test suppresses input without injecting.") : (root.controller.hardwareTestMode ? qsTr("Physical Test only. Factory pad events are suppressed during Test; no output is injected.") : (root.controller.recordingAvailable ? qsTr("Pad output is simulated. Recording captures only the chosen keyboard.") : qsTr("Simulation only. Your physical keypad is untouched.")))
+                text: root.controller.liveMode ? qsTr("Live mode: Active emits shortcuts via xkeys virtual keyboard; Test suppresses input without injecting.") : (root.controller.recordingAvailable ? qsTr("Pad output is simulated. Recording captures only the chosen keyboard.") : qsTr("Simulation only. Your physical keypad is untouched."))
                 color: "#8f9baa"
                 font.pixelSize: 12
             }
             ActionButton {
                 objectName: "reconnectButton"
-                text: root.controller.physicalMode ? qsTr("Start service") : qsTr("Start demo")
+                text: root.controller.liveMode ? qsTr("Start service") : qsTr("Start demo")
                 visible: !root.controller.connected
                 enabled: !root.controller.pending
-                onClicked: root.controller.reconnectDemo()
+                onClicked: root.controller.reconnectService()
             }
             ActionButton {
                 objectName: "stopButton"
-                text: root.controller.physicalMode ? qsTr("Stop service") : qsTr("Stop demo")
+                text: root.controller.liveMode ? qsTr("Stop service") : qsTr("Stop demo")
                 enabled: root.controller.connected && !root.controller.pending && !root.bindingTransaction
-                onClicked: root.controller.stopDemo()
+                onClicked: root.controller.stopService()
             }
         }
     }

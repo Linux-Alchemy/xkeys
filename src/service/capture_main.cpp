@@ -1,3 +1,4 @@
+#include "linux/evdev_group.h"
 #include "linux/keyboard_capture.h"
 #include "linux/keyboard_inventory.h"
 
@@ -52,6 +53,7 @@ int listKeyboards(QTextStream &diagnostic)
 
 int main(int argc, char **argv)
 {
+    xkeys::linux_input::disableCoreDumps();
     QElapsedTimer started;
     started.start();
     QCoreApplication application(argc, argv);

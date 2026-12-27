@@ -86,7 +86,7 @@ void UiDemoTest::cleanup()
     if (controller_ && controller_->connected()) {
         editorSettled = QTest::qWaitFor([this] { return !controller_->pending(); }, 1000);
         if (editorSettled && controller_->connected()) {
-            controller_->stopDemo();
+            controller_->stopService();
             editorSettled = QTest::qWaitFor([this] { return !controller_->connected(); }, 1000);
         }
     }
@@ -401,7 +401,7 @@ void UiDemoTest::editorClosurePreservesSessionAndRestartRequiresActivation()
     QCOMPARE(controller_->heldOutputLabel(), QStringLiteral("None"));
     QVERIFY(!findItem(QStringLiteral("pad-key01"))->isEnabled());
     startService();
-    controller_->reconnectDemo();
+    controller_->reconnectService();
     QTRY_VERIFY(controller_->connected() && !controller_->pending());
     QCOMPARE(controller_->mode(), QStringLiteral("Inactive"));
     QVERIFY(controller_->activeProfileId().isEmpty());

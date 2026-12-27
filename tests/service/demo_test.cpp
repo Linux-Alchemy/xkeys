@@ -10,6 +10,7 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include <csignal>
 #include <memory>
 
 namespace
@@ -140,6 +141,7 @@ class ServiceDemoTest : public QObject
     void releasesLeaseAndHeldOutputsOnDisconnect();
     void preservesProfilesAcrossServiceRestart();
     void protectsLiveEndpointAndStopsExplicitly();
+    void shutsDownCleanlyOnSigterm();
     void requiresDemoAndOffersHelpWithoutDisplay();
 
   private:
@@ -604,6 +606,18 @@ void ServiceDemoTest::protectsLiveEndpointAndStopsExplicitly()
     QCOMPARE(m_service.exitStatus(), QProcess::NormalExit);
     QCOMPARE(m_service.exitCode(), 0);
     QVERIFY(!QFileInfo::exists(m_path));
+}
+
+void ServiceDemoTest::shutsDownCleanlyOnSigterm()
+{
+    QLocalSocket peer;
+    QVERIFY(greet(peer, m_path));
+    QCOMPARE(::kill(static_cast<pid_t>(m_service.processId()), SIGTERM), 0);
+    QVERIFY(m_service.waitForFinished(timeoutMs));
+    QCOMPARE(m_service.exitStatus(), QProcess::NormalExit);
+    QCOMPARE(m_service.exitCode(), 0);
+    QVERIFY(!QFileInfo::exists(m_path));
+    QVERIFY(!QFileInfo::exists(m_path + QStringLiteral(".lock")));
 }
 
 void ServiceDemoTest::requiresDemoAndOffersHelpWithoutDisplay()

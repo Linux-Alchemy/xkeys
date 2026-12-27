@@ -44,6 +44,11 @@ ServiceClient::ServiceClient(QObject *parent) : QObject(parent)
             [this] { fail(QStringLiteral("The service did not reply in time.")); });
     connect(&m_socket, &QLocalSocket::connected, this, [this] {
         m_retry.stop();
+        if (!sameUserPeer(m_socket)) {
+            fail(QStringLiteral("Refusing to connect to a service owned by another user."));
+            return;
+        }
+        m_helloVerified = false;
         setState(State::Handshake);
         send(Operation::Hello);
     });
@@ -74,16 +79,17 @@ void ServiceClient::start(const QString &socketPath, const QString &profilesDir,
     m_socketOverride = socketPath;
     m_profilesOverride = profilesDir;
     m_launched = false;
+    m_helloVerified = false;
 
     QString error;
-    const bool physical = m_mode != ServiceMode::Demo;
-    m_endpoint = physical ? serviceEndpoint(socketPath, error) : demoEndpoint(socketPath, error);
+    const bool live = m_mode == ServiceMode::Live;
+    m_endpoint = live ? serviceEndpoint(socketPath, error) : demoEndpoint(socketPath, error);
     if (m_endpoint.isEmpty()) {
         emit transportFailed(error);
         return;
     }
-    m_profilesDir = physical ? serviceProfilesDir(profilesDir, socketPath, error)
-                             : demoProfilesDir(profilesDir, socketPath, error);
+    m_profilesDir = live ? serviceProfilesDir(profilesDir, socketPath, error)
+                         : demoProfilesDir(profilesDir, socketPath, error);
     if (m_profilesDir.isEmpty()) {
         emit transportFailed(error);
         return;
@@ -152,6 +158,7 @@ void ServiceClient::setState(State state)
 void ServiceClient::fail(const QString &error)
 {
     m_retry.stop();
+    m_helloVerified = false;
     setState(State::Disconnected);
     clearPending();
     m_socket.abort();
@@ -187,12 +194,8 @@ void ServiceClient::handleSocketError(QLocalSocket::LocalSocketError error)
             m_launched = true;
             const QString service =
                 QCoreApplication::applicationDirPath() + QStringLiteral("/xkeysd");
-            QString modeFlag = QStringLiteral("--demo");
-            if (m_mode == ServiceMode::HardwareTest) {
-                modeFlag = QStringLiteral("--hardware-test");
-            } else if (m_mode == ServiceMode::Live) {
-                modeFlag = QStringLiteral("--live");
-            }
+            const QString modeFlag =
+                m_mode == ServiceMode::Live ? QStringLiteral("--live") : QStringLiteral("--demo");
             if (!QProcess::startDetached(service,
                                          {modeFlag, QStringLiteral("--socket"), m_endpoint,
                                           QStringLiteral("--profiles-dir"), m_profilesDir})) {
@@ -221,9 +224,7 @@ void ServiceClient::readReplies()
         }
 
         ServerEvent serverEvent{};
-        if (m_mode != ServiceMode::Demo &&
-            (m_state == State::Handshake || m_state == State::Ready) &&
-            parseEvent(object, serverEvent)) {
+        if (m_mode == ServiceMode::Live && m_helloVerified && parseEvent(object, serverEvent)) {
             emit eventReceived(serverEvent);
             continue;
         }
@@ -254,22 +255,19 @@ void ServiceClient::readReplies()
                                     "use a separate socket."));
                 return;
             }
-            if (m_mode != ServiceMode::Demo) {
+            if (m_mode == ServiceMode::Live) {
                 const auto cap = data.value(QStringLiteral("outputEnabled"));
                 if (!cap.isBool()) {
                     fail(QStringLiteral("Unexpected handshake capability from the service."));
                     return;
                 }
-                const bool expectOutput = m_mode == ServiceMode::Live;
-                if (cap.toBool() != expectOutput) {
-                    fail(expectOutput
-                             ? QStringLiteral("A Test-only service is already running on this "
-                                              "socket. Stop it before starting --live.")
-                             : QStringLiteral("A Live service is already running on this socket. "
-                                              "Stop it before starting --hardware-test."));
+                if (!cap.toBool()) {
+                    fail(QStringLiteral("A service without output capability is already running on "
+                                        "this socket. Stop it before starting --live."));
                     return;
                 }
             }
+            m_helloVerified = true;
         }
         const auto decoded = decodeReply(request, data);
         if (!decoded) {

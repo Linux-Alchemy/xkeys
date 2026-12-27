@@ -10,6 +10,9 @@ namespace xkeys
 
 Profile makeBlankProfile(const ProfileId &id, const QString &name,
                          const DeviceId &device = defaultDeviceId());
+Result<void> validateProfileIdentity(const DeviceId &device, const ProfileId &id,
+                                     const QString &name, Revision revision);
+Result<void> validateBinding(const Binding &binding);
 Result<void> validateProfile(const Profile &profile);
 QJsonObject profileToJson(const Profile &profile);
 Result<Profile> profileFromJson(const QJsonObject &object);

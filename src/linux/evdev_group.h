@@ -14,10 +14,31 @@
 #include <optional>
 
 struct libevdev;
+struct udev;
 struct udev_device;
+struct udev_enumerate;
+struct udev_monitor;
 
 namespace xkeys::linux_input
 {
+
+struct UdevDeleter {
+    void operator()(udev *context) const;
+};
+struct UdevEnumerateDeleter {
+    void operator()(udev_enumerate *enumerator) const;
+};
+struct UdevDeviceDeleter {
+    void operator()(udev_device *device) const;
+};
+struct UdevMonitorDeleter {
+    void operator()(udev_monitor *monitor) const;
+};
+
+using UdevPtr = std::unique_ptr<udev, UdevDeleter>;
+using UdevEnumeratePtr = std::unique_ptr<udev_enumerate, UdevEnumerateDeleter>;
+using UdevDevicePtr = std::unique_ptr<udev_device, UdevDeviceDeleter>;
+using UdevMonitorPtr = std::unique_ptr<udev_monitor, UdevMonitorDeleter>;
 
 inline constexpr qsizetype maxInputNodes = 256;
 
@@ -44,6 +65,7 @@ struct CharDeviceInfo {
 enum class ReadStatus { Empty, Ignored, Event, SyncDropped, Disconnected };
 
 bool isRegularUser();
+void disableCoreDumps();
 bool isEventName(QStringView name);
 bool isEventPath(const QString &path);
 bool isPhysicalUsbParent(const QString &path);

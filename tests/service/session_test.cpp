@@ -156,6 +156,45 @@ class FakeTartarusBackend final : public pad::TartarusBackend
         closePipe(source);
     }
 
+    int topologyFd() const override { return topologyPipe[0]; }
+
+    void drainTopologyEvents() override
+    {
+        if (topologyPipe[0] >= 0) {
+            char buffer[16];
+            while (::read(topologyPipe[0], buffer, sizeof(buffer)) > 0) {
+            }
+        }
+    }
+
+    void wakeTopology()
+    {
+        if (topologyPipe[1] >= 0) {
+            const char byte = 't';
+            const auto ignored = ::write(topologyPipe[1], &byte, 1);
+            (void)ignored;
+        }
+    }
+
+    void enableTopologyPipe()
+    {
+        closeTopologyPipe();
+        if (::pipe(topologyPipe.data()) == 0) {
+            fcntl(topologyPipe[0], F_SETFL, O_NONBLOCK);
+            fcntl(topologyPipe[1], F_SETFL, O_NONBLOCK);
+        }
+    }
+
+    void closeTopologyPipe()
+    {
+        for (int &fd : topologyPipe) {
+            if (fd >= 0) {
+                ::close(fd);
+                fd = -1;
+            }
+        }
+    }
+
     void wakePipe(int source)
     {
         const int fd = writeFds[static_cast<std::size_t>(source)];
@@ -183,6 +222,7 @@ class FakeTartarusBackend final : public pad::TartarusBackend
     std::array<bool, 3> grabMask{false, false, false};
     std::array<int, 3> readFds{-1, -1, -1};
     std::array<int, 3> writeFds{-1, -1, -1};
+    std::array<int, 2> topologyPipe{-1, -1};
     std::array<std::deque<InputEvent>, 3> queues;
 
   private:
@@ -445,6 +485,27 @@ class SessionTest : public QObject
             QVERIFY(!port->isAcquired());
             QVERIFY(!backend->anyOpen());
             QCoreApplication::processEvents();
+            backend->closeTopologyPipe();
+        }
+
+        // 5. Event-driven topologyFd notification triggers validate() -> deviceLost immediately.
+        {
+            auto backendPtr = std::make_unique<FakeTartarusBackend>();
+            auto *backend = backendPtr.get();
+            backend->enableTopologyPipe();
+            auto port = pad::createTartarusDevicePort(std::move(backendPtr));
+            QVERIFY(port->acquire());
+
+            QStringList lostReasons;
+            connect(port.get(), &pad::DevicePort::deviceLost, this,
+                    [&lostReasons](const QString &reason) { lostReasons.append(reason); });
+
+            backend->validateError = Error{ErrorCode::Invalid, QStringLiteral("Topology changed.")};
+            backend->wakeTopology();
+            QTRY_COMPARE_WITH_TIMEOUT(lostReasons.size(), 1, timeoutMs);
+            QVERIFY(!port->isAcquired());
+            QVERIFY(!backend->anyOpen());
+            backend->closeTopologyPipe();
         }
     }
 
@@ -457,10 +518,10 @@ class SessionTest : public QObject
 
         auto portPtr = std::make_unique<FakeDevicePort>();
         auto *port = portPtr.get();
-        TestSession session(profilesDir, std::move(portPtr));
+        LiveSession session(profilesDir, std::move(portPtr));
 
         QList<ServerEvent> events;
-        connect(&session, &TestSession::eventReady, this,
+        connect(&session, &LiveSession::eventReady, this,
                 [&events](const ServerEvent &event) { events.append(event); });
 
         QVERIFY(session.enterTest(saved.id, saved.revision));
@@ -540,7 +601,7 @@ class SessionTest : public QObject
             Error{ErrorCode::Conflict,
                   QStringLiteral("Tartarus interface 1 is already grabbed. Stop this pad's "
                                  "input-remapper preset explicitly, then retry.")};
-        TestSession session(profilesDir, std::move(portPtr));
+        LiveSession session(profilesDir, std::move(portPtr));
 
         const auto failed = session.enterTest(saved.id, saved.revision);
         QVERIFY(!failed);
@@ -591,7 +652,7 @@ class SessionTest : public QObject
         QCOMPARE(activateReply.value(QStringLiteral("ok")).toBool(), false);
         QVERIFY(activateReply.value(QStringLiteral("error"))
                     .toString()
-                    .contains(QStringLiteral("Test")));
+                    .contains(QStringLiteral("virtual keyboard output")));
     }
 
     void enforcesPeerAuthRetainsSuppressionOnDropAndRecoversOnReconnect()
@@ -605,8 +666,8 @@ class SessionTest : public QObject
         // 1. Unauthorized peer is rejected immediately before any command is processed.
         {
             const QString denySocket = dir.filePath(QStringLiteral("deny.sock"));
-            TestServer deniedServer(denySocket, profilesDir, std::make_unique<FakeDevicePort>(),
-                                    [](const QLocalSocket &) { return false; });
+            ServiceServer deniedServer(denySocket, profilesDir, std::make_unique<FakeDevicePort>(),
+                                       [](const QLocalSocket &) { return false; });
             QVERIFY(deniedServer.error().isEmpty());
 
             QLocalSocket rogue;
@@ -619,7 +680,7 @@ class SessionTest : public QObject
         // 2. Authorized server with real sameUserPeer check + FakeDevicePort.
         auto portPtr = std::make_unique<FakeDevicePort>();
         auto *port = portPtr.get();
-        TestServer server(socketPath, profilesDir, std::move(portPtr), sameUserPeer);
+        ServiceServer server(socketPath, profilesDir, std::move(portPtr), sameUserPeer);
         QVERIFY2(server.error().isEmpty(), qPrintable(server.error()));
 
         QLocalSocket first;
@@ -643,7 +704,7 @@ class SessionTest : public QObject
         QVERIFY(
             blocked.value(QStringLiteral("error")).toString().contains(QStringLiteral("Another")));
 
-        // Physical press pushes an async TestInput event over the socket.
+        // Physical press pushes an async TestInput event exclusively to the Test owner.
         port->sendControl(QStringLiteral("key01"), ControlEventType::Press);
         const QJsonObject pushFrame = receiveFrame(first);
         ServerEvent parsed{};
@@ -651,8 +712,7 @@ class SessionTest : public QObject
         QCOMPARE(parsed.kind, EventKind::TestInput);
         QVERIFY(parsed.resolution.has_value());
         QCOMPARE(parsed.resolution->control, QStringLiteral("key01"));
-        QVERIFY(parseEvent(receiveFrame(second), parsed));
-        QCOMPARE(parsed.kind, EventKind::TestInput);
+        QVERIFY(!second.waitForReadyRead(100));
 
         // Dropping the Test client transitions to Suppressed while keeping grabs open.
         first.abort();
@@ -753,7 +813,8 @@ class SessionTest : public QObject
         QVERIFY(port->isAcquired());
 
         // Deactivate restores factory behaviour.
-        QVERIFY(server.session().deactivate());
+        QVERIFY(server.liveSession() != nullptr);
+        QVERIFY(server.liveSession()->deactivate());
         QVERIFY(!port->isAcquired());
         QCOMPARE(server.session().snapshot().mode, Mode::Inactive);
     }

@@ -5,12 +5,35 @@
 #include <QString>
 
 #include <array>
+#include <linux/input-event-codes.h>
 #include <optional>
 #include <utility>
 #include <variant>
 
 namespace xkeys
 {
+
+inline constexpr bool isSupportedKeyCode(int code)
+{
+    return code > KEY_RESERVED && code < BTN_MISC && code != KEY_UNKNOWN;
+}
+
+inline constexpr bool isModifierKey(int code)
+{
+    switch (code) {
+    case KEY_LEFTCTRL:
+    case KEY_RIGHTCTRL:
+    case KEY_LEFTSHIFT:
+    case KEY_RIGHTSHIFT:
+    case KEY_LEFTALT:
+    case KEY_RIGHTALT:
+    case KEY_LEFTMETA:
+    case KEY_RIGHTMETA:
+        return true;
+    default:
+        return false;
+    }
+}
 
 using ControlId = QString;
 using DeviceId = QString;

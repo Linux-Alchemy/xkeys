@@ -38,7 +38,7 @@ Rectangle {
             textFormat: Text.PlainText
             objectName: "recordingTarget"
             Layout.fillWidth: true
-            text: root.targetName.length > 0 ? qsTr("%1 · Layer %2").arg(root.targetName).arg(root.controller.editLayer) : (root.controller.physicalMode ? qsTr("Click or press a pad button · Layer %1").arg(root.controller.editLayer) : qsTr("Select a button · Layer %1").arg(root.controller.editLayer))
+            text: root.targetName.length > 0 ? qsTr("%1 · Layer %2").arg(root.targetName).arg(root.controller.editLayer) : (root.controller.liveMode ? qsTr("Click or press a pad button · Layer %1").arg(root.controller.editLayer) : qsTr("Select a button · Layer %1").arg(root.controller.editLayer))
             color: "#e5e9f0"
             font.pixelSize: 21
             font.bold: true
@@ -249,7 +249,7 @@ Rectangle {
                 visible: !root.conflictDecision
                 text: root.controller.recordingState === "Draft" ? qsTr("Record again") : qsTr("Start recording")
                 Layout.fillWidth: true
-                enabled: root.targetName.length > 0 && !(root.controller.thumbLayer && root.controller.selectedControl === "thumb") && root.controller.recordingAvailable && root.controller.recordingKeyboardId.length > 0 && !root.controller.recordingBusy && !root.controller.pending && root.controller.recordingState !== "Saving"
+                enabled: root.targetName.length > 0 && !(root.controller.thumbLayer && root.controller.selectedIsLayerControl) && root.controller.recordingAvailable && root.controller.recordingKeyboardId.length > 0 && !root.controller.recordingBusy && !root.controller.pending && root.controller.recordingState !== "Saving"
                 onClicked: root.controller.recordAgain()
             }
             Button {

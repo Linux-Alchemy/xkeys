@@ -262,7 +262,7 @@ void RecordingUiTest::cleanup()
         editorSettled = QTest::qWaitFor(
             [this] { return !controller_->pending() && !controller_->recordingBusy(); }, 1000);
         if (editorSettled && controller_->connected()) {
-            controller_->stopDemo();
+            controller_->stopService();
             editorSettled = QTest::qWaitFor([this] { return !controller_->connected(); }, 1000);
         }
     }
@@ -466,7 +466,7 @@ void RecordingUiTest::previewsSavedLayersWithoutEditingOrCapture()
     QVERIFY(controller_->activeProfileId().isEmpty());
 
     // A disconnected editor must not continue to present cached labels as current.
-    controller_->stopDemo();
+    controller_->stopService();
     QTRY_VERIFY(!controller_->connected());
     QVERIFY(!controller_->previewing());
     QVERIFY(controller_->controlLabels().isEmpty());
@@ -765,7 +765,7 @@ void RecordingUiTest::lossCancelsRecording()
         Controller peer;
         peer.startDemo(socketPath_, profilePath_);
         QTRY_VERIFY(peer.connected() && !peer.pending());
-        peer.stopDemo();
+        peer.stopService();
         QTRY_VERIFY(!controller_->connected());
         QTRY_COMPARE(service_.state(), QProcess::NotRunning);
     } else {

@@ -1,4 +1,4 @@
-#include "linux/event_io.h"
+#include "linux/pad_capture_cli.h"
 
 #include <QtTest>
 

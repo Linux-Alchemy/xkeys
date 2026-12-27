@@ -19,10 +19,49 @@ QJsonObject profileData(const Profile &profile)
 {
     return {{QStringLiteral("profile"), profileToJson(profile)}};
 }
+
+QJsonObject profilesReply(const ProfileStore &store, const QString &id)
+{
+    const auto profiles = store.list();
+    if (!profiles) {
+        return errorReply(id, profiles.error().message);
+    }
+    QJsonArray list;
+    for (const auto &profile : profiles.value()) {
+        list.append(metadataToJson(profile));
+    }
+    return successReply(id, {{QStringLiteral("profiles"), list}});
+}
+
+QJsonObject saveProfileReply(ProfileStore &store, const QString &id, Profile profile,
+                             Revision expected)
+{
+    const auto saved = store.save(profile, expected);
+    if (!saved) {
+        return errorReply(id, saved.error().message);
+    }
+    profile.revision = saved.value();
+    return successReply(id, profileData(profile));
+}
+
+QJsonObject renameProfileReply(ProfileStore &store, const QString &id, const ProfileId &profileId,
+                               const QString &name, Revision expected)
+{
+    auto profile = store.load(profileId);
+    if (!profile) {
+        return errorReply(id, profile.error().message);
+    }
+    if (profile.value().revision != expected) {
+        return errorReply(id,
+                          QStringLiteral("The saved profile changed. Reload it and try again."));
+    }
+    profile.value().name = name;
+    return saveProfileReply(store, id, std::move(profile.value()), expected);
+}
 } // namespace
 
-DemoSession::DemoSession(const QString &profilesDir)
-    : m_profilesDir(profilesDir), m_store(profilesDir)
+DemoSession::DemoSession(const QString &profilesDir, QObject *parent)
+    : Session(parent), m_profilesDir(profilesDir), m_store(profilesDir)
 {
 }
 
@@ -35,7 +74,7 @@ QJsonObject DemoSession::handle(const QLocalSocket &peer, const Request &request
         return successReply(request.id, data);
     }
     case Operation::Profiles:
-        return profilesReply(request.id);
+        return profilesReply(m_store, request.id);
     case Operation::LoadProfile: {
         const auto profile =
             m_store.load(request.args.value(QStringLiteral("profileId")).toString());
@@ -67,36 +106,18 @@ void DemoSession::disconnect(const QLocalSocket &peer)
     }
 }
 
+Snapshot DemoSession::snapshot() const
+{
+    Snapshot current = m_state;
+    current.activeLayer = m_remapper.activeLayer();
+    current.heldControls = m_remapper.heldControls();
+    current.ownedKeys = m_remapper.ownedKeys();
+    return current;
+}
+
 QJsonObject DemoSession::stateData() const
 {
-    Snapshot snapshot = m_state;
-    snapshot.activeLayer = m_remapper.activeLayer();
-    snapshot.heldControls = m_remapper.heldControls();
-    snapshot.ownedKeys = m_remapper.ownedKeys();
-    return {{QStringLiteral("state"), snapshotToJson(snapshot)}};
-}
-
-QJsonObject DemoSession::profilesReply(const QString &id) const
-{
-    const auto profiles = m_store.list();
-    if (!profiles) {
-        return errorReply(id, profiles.error().message);
-    }
-    QJsonArray list;
-    for (const auto &profile : profiles.value()) {
-        list.append(metadataToJson(profile));
-    }
-    return successReply(id, {{QStringLiteral("profiles"), list}});
-}
-
-QJsonObject DemoSession::saveProfile(const QString &id, Profile profile, Revision expected)
-{
-    const auto saved = m_store.save(profile, expected);
-    if (!saved) {
-        return errorReply(id, saved.error().message);
-    }
-    profile.revision = saved.value();
-    return successReply(id, profileData(profile));
+    return {{QStringLiteral("state"), snapshotToJson(snapshot())}};
 }
 
 QJsonObject DemoSession::mutate(const Request &request)
@@ -109,8 +130,9 @@ QJsonObject DemoSession::mutate(const Request &request)
 
     switch (request.operation) {
     case Operation::CreateProfile:
-        return saveProfile(
-            id, makeBlankProfile(QUuid::createUuid().toString(QUuid::WithoutBraces), name), 0);
+        return saveProfileReply(
+            m_store, id, makeBlankProfile(QUuid::createUuid().toString(QUuid::WithoutBraces), name),
+            0);
     case Operation::SaveProfile: {
         auto profile = profileFromJson(args.value(QStringLiteral("profile")).toObject());
         if (!profile) {
@@ -119,20 +141,10 @@ QJsonObject DemoSession::mutate(const Request &request)
         if (m_state.mode != Mode::Edit || m_state.editProfileId != profile.value().id) {
             return errorReply(id, QStringLiteral("Edit this profile before saving bindings."));
         }
-        return saveProfile(id, std::move(profile.value()), expected);
+        return saveProfileReply(m_store, id, std::move(profile.value()), expected);
     }
-    case Operation::RenameProfile: {
-        auto profile = m_store.load(profileId);
-        if (!profile) {
-            return errorReply(id, profile.error().message);
-        }
-        if (profile.value().revision != expected) {
-            return errorReply(
-                id, QStringLiteral("The saved profile changed. Reload it and try again."));
-        }
-        profile.value().name = name;
-        return saveProfile(id, std::move(profile.value()), expected);
-    }
+    case Operation::RenameProfile:
+        return renameProfileReply(m_store, id, profileId, name, expected);
     case Operation::DeleteProfile: {
         if (m_state.mode == Mode::Active && m_state.activeId == profileId) {
             return errorReply(id, QStringLiteral("Deactivate this profile before deleting it."));
@@ -245,19 +257,21 @@ QJsonObject DemoSession::input(const Request &request)
     return successReply(request.id, data);
 }
 
-TestSession::TestSession(const QString &profilesDir, std::unique_ptr<pad::DevicePort> port,
+LiveSession::LiveSession(const QString &profilesDir, std::unique_ptr<pad::DevicePort> port,
                          std::unique_ptr<pad::OutputDevice> output, QObject *parent)
-    : QObject(parent), m_profilesDir(profilesDir), m_store(profilesDir), m_port(std::move(port)),
+    : Session(parent), m_profilesDir(profilesDir), m_store(profilesDir), m_port(std::move(port)),
       m_output(std::move(output))
 {
     if (m_port) {
-        connect(m_port.get(), &pad::DevicePort::controlEvent, this, &TestSession::onControlEvent);
-        connect(m_port.get(), &pad::DevicePort::decodeError, this, &TestSession::onDecodeError);
-        connect(m_port.get(), &pad::DevicePort::deviceLost, this, &TestSession::onDeviceLost);
+        connect(m_port.get(), &pad::DevicePort::controlEvent, this, &LiveSession::onControlEvent);
+        connect(m_port.get(), &pad::DevicePort::decodeError, this, &LiveSession::onDecodeError);
+        connect(m_port.get(), &pad::DevicePort::deviceLost, this, &LiveSession::onDeviceLost);
     }
 }
 
-TestSession::~TestSession()
+LiveSession::~LiveSession() { shutdown(); }
+
+void LiveSession::shutdown()
 {
     releaseOwnedOutput();
     if (m_output) {
@@ -266,9 +280,14 @@ TestSession::~TestSession()
     if (m_port) {
         m_port->release();
     }
+    m_remapper = {};
+    m_activeProfile.reset();
+    m_activeIntent = Mode::Inactive;
+    m_owner = nullptr;
+    m_state = {};
 }
 
-QJsonObject TestSession::handle(const QLocalSocket &peer, const Request &request)
+QJsonObject LiveSession::handle(const QLocalSocket &peer, const Request &request)
 {
     switch (request.operation) {
     case Operation::Hello: {
@@ -278,7 +297,7 @@ QJsonObject TestSession::handle(const QLocalSocket &peer, const Request &request
         return successReply(request.id, data);
     }
     case Operation::Profiles:
-        return profilesReply(request.id);
+        return profilesReply(m_store, request.id);
     case Operation::LoadProfile: {
         const auto profile =
             m_store.load(request.args.value(QStringLiteral("profileId")).toString());
@@ -299,7 +318,7 @@ QJsonObject TestSession::handle(const QLocalSocket &peer, const Request &request
     }
 }
 
-void TestSession::disconnect(const QLocalSocket &peer)
+void LiveSession::disconnect(const QLocalSocket &peer)
 {
     if (m_owner != &peer) {
         return;
@@ -328,13 +347,42 @@ void TestSession::disconnect(const QLocalSocket &peer)
     }
 }
 
-Result<void> TestSession::activate(const ProfileId &profileId, Revision expected)
+Result<bool> LiveSession::ensurePadNeutralOrAcquire(const QString &heldConflictMessage)
+{
+    using Acquired = Result<bool>;
+    if (!m_port) {
+        return Acquired::failure(ErrorCode::Io, QStringLiteral("No pad device port."));
+    }
+    if (m_port->isAcquired()) {
+        // Keep existing grabs intact while verifying neutrality so a failed switch
+        // never drops suppression or leaks factory events.
+        const auto drained = m_port->drainPending();
+        if (!drained) {
+            return Acquired::failure(drained.error().code, drained.error().message);
+        }
+        const auto neutral = m_port->verifyAndCheckNeutral();
+        if (!neutral) {
+            return Acquired::failure(neutral.error().code, neutral.error().message);
+        }
+        if (!neutral.value()) {
+            return Acquired::failure(ErrorCode::Conflict, heldConflictMessage);
+        }
+        return Acquired::success(false);
+    }
+    const auto acquired = m_port->acquire();
+    if (!acquired) {
+        return Acquired::failure(acquired.error().code, acquired.error().message);
+    }
+    return Acquired::success(true);
+}
+
+Result<void> LiveSession::activate(const ProfileId &profileId, Revision expected)
 {
     if (!m_output) {
         return Result<void>::failure(
             ErrorCode::Invalid,
-            QStringLiteral("Output activation is disabled in Test-only mode; launch with --live "
-                           "to emit shortcuts."));
+            QStringLiteral("Output activation is disabled because this service has no virtual "
+                           "keyboard output."));
     }
     if (!m_port) {
         return Result<void>::failure(ErrorCode::Io, QStringLiteral("No pad device port."));
@@ -360,27 +408,12 @@ Result<void> TestSession::activate(const ProfileId &profileId, Revision expected
         return valid;
     }
 
-    const bool newlyAcquired = !m_port->isAcquired();
-    if (!newlyAcquired) {
-        const auto drained = m_port->drainPending();
-        if (!drained) {
-            return drained;
-        }
-        const auto neutral = m_port->verifyAndCheckNeutral();
-        if (!neutral) {
-            return Result<void>::failure(neutral.error().code, neutral.error().message);
-        }
-        if (!neutral.value()) {
-            return Result<void>::failure(
-                ErrorCode::Conflict,
-                QStringLiteral("Release all Tartarus controls before activating a profile."));
-        }
-    } else {
-        const auto acquired = m_port->acquire();
-        if (!acquired) {
-            return Result<void>::failure(acquired.error().code, acquired.error().message);
-        }
+    const auto padReady = ensurePadNeutralOrAcquire(
+        QStringLiteral("Release all Tartarus controls before activating a profile."));
+    if (!padReady) {
+        return Result<void>::failure(padReady.error().code, padReady.error().message);
     }
+    const bool newlyAcquired = padReady.value();
 
     if (!m_output->isOpen()) {
         const auto opened = m_output->open();
@@ -405,7 +438,7 @@ Result<void> TestSession::activate(const ProfileId &profileId, Revision expected
     return Result<void>::success();
 }
 
-Result<void> TestSession::enterTest(const ProfileId &profileId, Revision expected)
+Result<void> LiveSession::enterTest(const ProfileId &profileId, Revision expected)
 {
     if (!m_port) {
         return Result<void>::failure(ErrorCode::Io, QStringLiteral("No pad device port."));
@@ -431,27 +464,10 @@ Result<void> TestSession::enterTest(const ProfileId &profileId, Revision expecte
         return valid;
     }
 
-    if (m_port->isAcquired()) {
-        // Keep existing grabs intact while verifying neutrality so a failed switch
-        // never drops suppression or leaks factory events.
-        const auto drained = m_port->drainPending();
-        if (!drained) {
-            return drained;
-        }
-        const auto neutral = m_port->verifyAndCheckNeutral();
-        if (!neutral) {
-            return Result<void>::failure(neutral.error().code, neutral.error().message);
-        }
-        if (!neutral.value()) {
-            return Result<void>::failure(
-                ErrorCode::Conflict,
-                QStringLiteral("Release all Tartarus controls before entering Test mode."));
-        }
-    } else {
-        const auto acquired = m_port->acquire();
-        if (!acquired) {
-            return Result<void>::failure(acquired.error().code, acquired.error().message);
-        }
+    const auto padReady = ensurePadNeutralOrAcquire(
+        QStringLiteral("Release all Tartarus controls before entering Test mode."));
+    if (!padReady) {
+        return Result<void>::failure(padReady.error().code, padReady.error().message);
     }
 
     // Test mode never keeps a virtual output keyboard open.
@@ -473,7 +489,7 @@ Result<void> TestSession::enterTest(const ProfileId &profileId, Revision expecte
     return Result<void>::success();
 }
 
-Result<void> TestSession::resumeTest()
+Result<void> LiveSession::resumeTest()
 {
     if (!m_port || !m_activeProfile ||
         (m_state.mode != Mode::Suppressed && m_state.mode != Mode::Fault)) {
@@ -482,18 +498,10 @@ Result<void> TestSession::resumeTest()
     }
 
     if (m_state.mode == Mode::Suppressed && m_port->isAcquired()) {
-        const auto drained = m_port->drainPending();
-        if (!drained) {
-            return drained;
-        }
-        const auto neutral = m_port->verifyAndCheckNeutral();
-        if (!neutral) {
-            return Result<void>::failure(neutral.error().code, neutral.error().message);
-        }
-        if (!neutral.value()) {
-            return Result<void>::failure(
-                ErrorCode::Conflict,
-                QStringLiteral("Release all Tartarus controls before resuming Test mode."));
+        const auto padReady = ensurePadNeutralOrAcquire(
+            QStringLiteral("Release all Tartarus controls before resuming Test mode."));
+        if (!padReady) {
+            return Result<void>::failure(padReady.error().code, padReady.error().message);
         }
     } else {
         const auto acquired = m_port->acquire();
@@ -528,15 +536,9 @@ Result<void> TestSession::resumeTest()
     return Result<void>::success();
 }
 
-Result<void> TestSession::deactivate()
+Result<void> LiveSession::deactivate()
 {
-    releaseOwnedOutput();
-    if (m_output) {
-        m_output->close();
-    }
-    if (m_port) {
-        m_port->release();
-    }
+    shutdown();
     m_remapper = {};
     m_activeProfile.reset();
     m_activeIntent = Mode::Inactive;
@@ -547,7 +549,7 @@ Result<void> TestSession::deactivate()
     return Result<void>::success();
 }
 
-Snapshot TestSession::snapshot() const
+Snapshot LiveSession::snapshot() const
 {
     Snapshot current = m_state;
     current.activeLayer = m_remapper.activeLayer();
@@ -556,9 +558,41 @@ Snapshot TestSession::snapshot() const
     return current;
 }
 
-void TestSession::pollReconnect()
+bool LiveSession::needsReconnectPolling() const
 {
-    if (!m_port || m_state.mode != Mode::Fault || !m_activeProfile) {
+    return m_port && !m_port->isAcquired() &&
+           ((m_state.mode == Mode::Fault && m_activeProfile.has_value()) ||
+            m_state.mode == Mode::Edit);
+}
+
+void LiveSession::pollReconnect()
+{
+    if (!m_port) {
+        return;
+    }
+    if (m_state.mode == Mode::Edit) {
+        if (m_port->isAcquired()) {
+            return;
+        }
+        const auto acquired = m_port->acquire();
+        if (!acquired) {
+            if (acquired.error().code == ErrorCode::Conflict) {
+                const QString message = QStringLiteral("Bind by feel unavailable (%1). Click "
+                                                       "controls on the map to edit.")
+                                            .arg(acquired.error().message);
+                if (m_state.reason != message) {
+                    m_state.reason = message;
+                    emitStateChanged();
+                }
+            }
+            return;
+        }
+        m_state.reason = QStringLiteral(
+            "Bind by feel ready. Press a Tartarus control or click the map to select it.");
+        emitStateChanged();
+        return;
+    }
+    if (m_state.mode != Mode::Fault || !m_activeProfile) {
         return;
     }
     const auto acquired = m_port->acquire();
@@ -609,35 +643,12 @@ void TestSession::pollReconnect()
     emitStateChanged();
 }
 
-QJsonObject TestSession::stateData() const
+QJsonObject LiveSession::stateData() const
 {
     return {{QStringLiteral("state"), snapshotToJson(snapshot())}};
 }
 
-QJsonObject TestSession::profilesReply(const QString &id) const
-{
-    const auto profiles = m_store.list();
-    if (!profiles) {
-        return errorReply(id, profiles.error().message);
-    }
-    QJsonArray list;
-    for (const auto &profile : profiles.value()) {
-        list.append(metadataToJson(profile));
-    }
-    return successReply(id, {{QStringLiteral("profiles"), list}});
-}
-
-QJsonObject TestSession::saveProfile(const QString &id, Profile profile, Revision expected)
-{
-    const auto saved = m_store.save(profile, expected);
-    if (!saved) {
-        return errorReply(id, saved.error().message);
-    }
-    profile.revision = saved.value();
-    return successReply(id, profileData(profile));
-}
-
-QJsonObject TestSession::editProfile(const Request &request)
+QJsonObject LiveSession::editProfile(const Request &request)
 {
     if (!m_remapper.heldControls().isEmpty()) {
         return errorReply(request.id,
@@ -652,33 +663,19 @@ QJsonObject TestSession::editProfile(const Request &request)
     // Verify neutral pad state or acquire the pad before draining/closing virtual output so
     // any fallible Conflict rejection (held key or competing grab) leaves prior state untouched.
     QString editReason;
-    if (m_port && m_port->isAcquired()) {
-        const auto drained = m_port->drainPending();
-        if (!drained) {
-            return errorReply(request.id, drained.error().message);
-        }
-        const auto neutral = m_port->verifyAndCheckNeutral();
-        if (!neutral) {
-            return errorReply(request.id, neutral.error().message);
-        }
-        if (!neutral.value()) {
-            return errorReply(
-                request.id,
-                QStringLiteral("Release all Tartarus controls before entering Edit mode."));
-        }
-        editReason = QStringLiteral(
-            "Bind by feel ready. Press a Tartarus control or click the map to select it.");
-    } else if (m_port) {
-        const auto acquired = m_port->acquire();
-        if (acquired) {
+    if (m_port) {
+        const bool wasAcquired = m_port->isAcquired();
+        const auto padReady = ensurePadNeutralOrAcquire(
+            QStringLiteral("Release all Tartarus controls before entering Edit mode."));
+        if (padReady) {
             editReason = QStringLiteral(
                 "Bind by feel ready. Press a Tartarus control or click the map to select it.");
-        } else if (acquired.error().code == ErrorCode::Conflict) {
-            return errorReply(request.id, acquired.error().message);
+        } else if (wasAcquired || padReady.error().code == ErrorCode::Conflict) {
+            return errorReply(request.id, padReady.error().message);
         } else {
             editReason =
                 QStringLiteral("Bind by feel unavailable (%1). Click controls on the map to edit.")
-                    .arg(acquired.error().message);
+                    .arg(padReady.error().message);
         }
     }
 
@@ -699,7 +696,7 @@ QJsonObject TestSession::editProfile(const Request &request)
     return successReply(request.id, data);
 }
 
-QJsonObject TestSession::mutate(const Request &request)
+QJsonObject LiveSession::mutate(const Request &request)
 {
     const auto &id = request.id;
     const auto &args = request.args;
@@ -709,8 +706,9 @@ QJsonObject TestSession::mutate(const Request &request)
 
     switch (request.operation) {
     case Operation::CreateProfile:
-        return saveProfile(
-            id, makeBlankProfile(QUuid::createUuid().toString(QUuid::WithoutBraces), name), 0);
+        return saveProfileReply(
+            m_store, id, makeBlankProfile(QUuid::createUuid().toString(QUuid::WithoutBraces), name),
+            0);
     case Operation::SaveProfile: {
         auto profile = profileFromJson(args.value(QStringLiteral("profile")).toObject());
         if (!profile) {
@@ -719,22 +717,14 @@ QJsonObject TestSession::mutate(const Request &request)
         if (m_state.mode != Mode::Edit || m_state.editProfileId != profile.value().id) {
             return errorReply(id, QStringLiteral("Edit this profile before saving bindings."));
         }
-        return saveProfile(id, std::move(profile.value()), expected);
+        return saveProfileReply(m_store, id, std::move(profile.value()), expected);
     }
-    case Operation::RenameProfile: {
-        auto profile = m_store.load(profileId);
-        if (!profile) {
-            return errorReply(id, profile.error().message);
-        }
-        if (profile.value().revision != expected) {
-            return errorReply(
-                id, QStringLiteral("The saved profile changed. Reload it and try again."));
-        }
-        profile.value().name = name;
-        return saveProfile(id, std::move(profile.value()), expected);
-    }
+    case Operation::RenameProfile:
+        return renameProfileReply(m_store, id, profileId, name, expected);
     case Operation::DeleteProfile: {
-        if (!m_state.activeId.isEmpty() && m_state.activeId == profileId) {
+        if ((m_state.mode == Mode::Active || m_state.mode == Mode::Test ||
+             m_state.mode == Mode::Suppressed || m_state.mode == Mode::Fault) &&
+            m_state.activeId == profileId) {
             return errorReply(id, QStringLiteral("Deactivate this profile before deleting it."));
         }
         const auto removed = m_store.remove(profileId, expected);
@@ -788,68 +778,61 @@ QJsonObject TestSession::mutate(const Request &request)
     case Operation::Stop:
     case Operation::Profiles:
     case Operation::LoadProfile:
-        return errorReply(id, QStringLiteral("Unexpected operation."));
+        return errorReply(id, QStringLiteral("Invalid request."));
     }
     return errorReply(id, QStringLiteral("Unknown operation."));
 }
 
-void TestSession::releaseOwnedOutput()
+void LiveSession::releaseOwnedOutput()
 {
-    const auto released = m_remapper.reset();
-    if (m_output && m_output->isOpen() && !released.isEmpty()) {
-        (void)m_output->write(released);
+    const auto cleanup = m_remapper.reset();
+    if (m_output && m_output->isOpen() && !cleanup.isEmpty()) {
+        (void)m_output->write(cleanup);
     }
 }
 
-void TestSession::handleOutputWriteFailure(const QString &reason, const QList<int> &preOwned,
+void LiveSession::handleOutputWriteFailure(const QString &reason, const QList<int> &preOwned,
                                            const OutputBatch &failedBatch)
 {
-    // Build a deduplicated reverse-order Up cleanup batch covering every key that
-    // was owned before the failed write or pressed within the failed batch, because
-    // Remapper::consume()/reset() may already have cleared those keys from m_ownedKeys.
-    QList<int> toRelease = preOwned;
-    for (const auto &ev : failedBatch) {
-        if (ev.transition == KeyTransition::Down && !toRelease.contains(ev.code)) {
-            toRelease.append(ev.code);
-        }
-    }
-    const auto remaining = m_remapper.reset();
-    for (const auto &ev : remaining) {
-        if (!toRelease.contains(ev.code)) {
-            toRelease.append(ev.code);
-        }
-    }
-
-    if (m_output && m_output->isOpen() && !toRelease.isEmpty()) {
+    if (m_output && m_output->isOpen()) {
         OutputBatch cleanup;
-        cleanup.reserve(toRelease.size());
-        for (qsizetype i = toRelease.size() - 1; i >= 0; --i) {
-            cleanup.append({toRelease[i], KeyTransition::Up});
+        const auto appendUniqueUp = [&cleanup](int code) {
+            const bool exists = std::ranges::any_of(
+                cleanup, [code](const OutputEvent &ev) { return ev.code == code; });
+            if (!exists) {
+                cleanup.append({code, KeyTransition::Up});
+            }
+        };
+        for (auto it = failedBatch.crbegin(); it != failedBatch.crend(); ++it) {
+            if (it->transition == KeyTransition::Down) {
+                appendUniqueUp(it->code);
+            }
         }
-        (void)m_output->write(cleanup);
-    }
-    if (m_output) {
+        for (auto it = preOwned.crbegin(); it != preOwned.crend(); ++it) {
+            appendUniqueUp(*it);
+        }
+        if (!cleanup.isEmpty()) {
+            (void)m_output->write(cleanup);
+        }
         m_output->close();
     }
-    // Clear Active auto-resume intent so a subsequent unplug/reconnect lands safely
-    // in Suppressed rather than silently re-opening virtual keyboard output.
-    m_activeIntent = Mode::Suppressed;
-    m_state.output.clear();
+    m_remapper.reset();
+    m_activeIntent = Mode::Inactive;
     if (m_port && m_port->isAcquired()) {
         m_state.mode = Mode::Suppressed;
-        m_state.reason =
-            QStringLiteral("%1 Mapping suppressed and virtual output closed. Choose Deactivate "
-                           "or Activate again.")
-                .arg(reason);
+        m_state.reason = QStringLiteral("Virtual keyboard output failed (%1). Pad remains "
+                                        "suppressed; Activate again or Deactivate.")
+                             .arg(reason);
     } else {
         m_state.mode = Mode::Fault;
         m_state.reason = reason;
     }
+    m_state.output.clear();
     emit eventReady(
         ServerEvent{EventKind::DeviceError, snapshot(), std::nullopt, m_state.reason, {}});
 }
 
-void TestSession::onControlEvent(const ControlEvent &event)
+void LiveSession::onControlEvent(const ControlEvent &event)
 {
     if (m_state.mode == Mode::Edit) {
         if (event.type == ControlEventType::Press && knownControl(event.control)) {
@@ -864,16 +847,12 @@ void TestSession::onControlEvent(const ControlEvent &event)
     const QList<int> preOwned = m_remapper.ownedKeys();
     const auto resolution = m_remapper.consume(event);
     if (!resolution.valid) {
+        emit eventReady(
+            ServerEvent{EventKind::DeviceError, snapshot(), std::nullopt, resolution.error, {}});
         return;
     }
-    m_state.output.clear();
     if (m_state.mode == Mode::Active) {
-        if (!m_output || !m_output->isOpen()) {
-            handleOutputWriteFailure(QStringLiteral("Virtual keyboard output is not available."),
-                                     preOwned, resolution.output);
-            return;
-        }
-        if (!resolution.output.isEmpty()) {
+        if (m_output && !resolution.output.isEmpty()) {
             const auto written = m_output->write(resolution.output);
             if (!written) {
                 handleOutputWriteFailure(written.error().message, preOwned, resolution.output);
@@ -886,7 +865,7 @@ void TestSession::onControlEvent(const ControlEvent &event)
     emit eventReady(ServerEvent{EventKind::TestInput, snapshot(), resolution, {}, {}});
 }
 
-void TestSession::onDecodeError(const QString &reason)
+void LiveSession::onDecodeError(const QString &reason)
 {
     if (m_state.mode != Mode::Test && m_state.mode != Mode::Active && m_state.mode != Mode::Edit) {
         return;
@@ -894,7 +873,7 @@ void TestSession::onDecodeError(const QString &reason)
     emit eventReady(ServerEvent{EventKind::DeviceError, snapshot(), std::nullopt, reason, {}});
 }
 
-void TestSession::onDeviceLost(const QString &reason)
+void LiveSession::onDeviceLost(const QString &reason)
 {
     if (m_state.mode == Mode::Inactive) {
         return;
@@ -922,33 +901,41 @@ void TestSession::onDeviceLost(const QString &reason)
     emit eventReady(ServerEvent{EventKind::DeviceError, snapshot(), std::nullopt, reason, {}});
 }
 
-void TestSession::emitStateChanged()
+void LiveSession::emitStateChanged()
 {
     emit eventReady(ServerEvent{EventKind::StateChanged, snapshot(), std::nullopt, {}, {}});
 }
 
-TestServer::TestServer(const QString &endpoint, const QString &profilesDir,
-                       std::unique_ptr<pad::DevicePort> port, PeerAuthorizer authorizer,
-                       std::unique_ptr<pad::OutputDevice> output, QObject *parent)
-    : QObject(parent), m_session(profilesDir, std::move(port), std::move(output), this),
-      m_authorizer(authorizer ? std::move(authorizer) : PeerAuthorizer(sameUserPeer))
+ServiceServer::ServiceServer(const QString &endpoint, std::unique_ptr<Session> session,
+                             PeerAuthorizer authorizer, QObject *parent)
+    : QObject(parent), m_session(std::move(session)), m_authorizer(std::move(authorizer))
 {
     m_server.setSocketOptions(QLocalServer::UserAccessOption);
     m_server.setMaxPendingConnections(maxPeers);
-    connect(&m_server, &QLocalServer::newConnection, this, &TestServer::acceptPeers);
-    connect(&m_session, &TestSession::eventReady, this, [this](const ServerEvent &event) {
-        updateReconnectTimer();
-        broadcast(event);
-    });
-    m_reconnectTimer.setInterval(750);
-    connect(&m_reconnectTimer, &QTimer::timeout, &m_session, &TestSession::pollReconnect);
-
+    connect(&m_server, &QLocalServer::newConnection, this, &ServiceServer::acceptPeers);
+    if (m_session) {
+        connect(m_session.get(), &Session::eventReady, this, [this](const ServerEvent &event) {
+            updateReconnectTimer();
+            broadcast(event);
+        });
+        m_reconnectTimer.setInterval(500);
+        connect(&m_reconnectTimer, &QTimer::timeout, m_session.get(), &Session::pollReconnect);
+    }
     if (!m_server.listen(endpoint)) {
         m_error = m_server.errorString();
     }
 }
 
-TestServer::~TestServer()
+ServiceServer::ServiceServer(const QString &endpoint, const QString &profilesDir,
+                             std::unique_ptr<pad::DevicePort> port, PeerAuthorizer authorizer,
+                             std::unique_ptr<pad::OutputDevice> output, QObject *parent)
+    : ServiceServer(endpoint,
+                    std::make_unique<LiveSession>(profilesDir, std::move(port), std::move(output)),
+                    std::move(authorizer), parent)
+{
+}
+
+ServiceServer::~ServiceServer()
 {
     m_reconnectTimer.stop();
     m_server.close();
@@ -961,11 +948,38 @@ TestServer::~TestServer()
     m_peers.clear();
 }
 
-void TestServer::acceptPeers()
+void ServiceServer::shutdown()
+{
+    m_stopping = true;
+    m_reconnectTimer.stop();
+    m_server.close();
+    if (m_session) {
+        m_session->shutdown();
+    }
+    const auto peers = m_peers;
+    m_peers.clear();
+    for (const auto &peer : peers) {
+        if (peer.socket) {
+            peer.socket->disconnect(this);
+            peer.socket->abort();
+        }
+    }
+    emitStoppedOnce();
+}
+
+void ServiceServer::emitStoppedOnce()
+{
+    if (!m_stoppedEmitted) {
+        m_stoppedEmitted = true;
+        emit stopped();
+    }
+}
+
+void ServiceServer::acceptPeers()
 {
     while (m_server.hasPendingConnections()) {
         QLocalSocket *socket = m_server.nextPendingConnection();
-        if (m_peers.size() >= maxPeers || !m_authorizer(*socket)) {
+        if (m_stopping || m_peers.size() >= maxPeers || (m_authorizer && !m_authorizer(*socket))) {
             socket->abort();
             socket->deleteLater();
             continue;
@@ -980,18 +994,24 @@ void TestServer::acceptPeers()
         m_peers.append({socket, deadline, false});
         connect(socket, &QLocalSocket::disconnected, this, [this, socket] {
             m_peers.removeIf([socket](const Peer &peer) { return peer.socket == socket; });
-            m_session.disconnect(*socket);
+            if (m_session) {
+                m_session->disconnect(*socket);
+            }
+            updateReconnectTimer();
             socket->deleteLater();
         });
         connect(socket, &QLocalSocket::readyRead, this, [this, socket] { consume(*socket); });
     }
 }
 
-void TestServer::consume(QLocalSocket &socket)
+void ServiceServer::consume(QLocalSocket &socket)
 {
+    if (m_stopping) {
+        return;
+    }
     auto findPeer = [this, &socket]() -> Peer * {
-        const auto item = std::ranges::find(m_peers, &socket, &Peer::socket);
-        return item == m_peers.end() ? nullptr : &*item;
+        const auto it = std::ranges::find(m_peers, &socket, &Peer::socket);
+        return it == m_peers.end() ? nullptr : &(*it);
     };
 
     QJsonObject object;
@@ -1036,25 +1056,25 @@ void TestServer::consume(QLocalSocket &socket)
             if (!sendFrame(socket, errorReply(request.id, QStringLiteral("Send hello first.")))) {
                 socket.abort();
             }
-        } else if (request.operation == Operation::Stop) {
+            continue;
+        }
+        if (request.operation == Operation::Stop) {
             stop(socket, request.id);
             return;
-        } else {
-            const Snapshot before = m_session.snapshot();
-            const auto reply = m_session.handle(socket, request);
-            updateReconnectTimer();
-            if (!sendFrame(socket, reply)) {
-                socket.abort();
-                return;
-            }
-            const Snapshot after = m_session.snapshot();
-            const bool stateChanged =
-                before.mode != after.mode || before.activeId != after.activeId ||
-                before.activeRevision != after.activeRevision ||
-                before.editProfileId != after.editProfileId ||
-                before.activeLayer != after.activeLayer ||
-                before.heldControls != after.heldControls || before.ownedKeys != after.ownedKeys;
-            if (stateChanged && reply.value(QStringLiteral("ok")).toBool()) {
+        }
+
+        const Snapshot before = m_session->snapshot();
+        const QJsonObject reply = m_session->handle(socket, request);
+        updateReconnectTimer();
+        if (!sendFrame(socket, reply)) {
+            socket.abort();
+            return;
+        }
+        if (m_session->pushesEvents() && request.operation != Operation::Hello &&
+            request.operation != Operation::Profiles &&
+            request.operation != Operation::LoadProfile) {
+            const Snapshot after = m_session->snapshot();
+            if (before != after && reply.value(QStringLiteral("ok")).toBool()) {
                 broadcast(ServerEvent{EventKind::StateChanged, after, std::nullopt, {}, {}},
                           &socket);
             }
@@ -1062,10 +1082,15 @@ void TestServer::consume(QLocalSocket &socket)
     }
 }
 
-void TestServer::broadcast(const ServerEvent &event, const QLocalSocket *exclude)
+void ServiceServer::broadcast(const ServerEvent &event, const QLocalSocket *exclude)
 {
-    const bool ownerOnly = event.kind == EventKind::EditSelect;
-    const QLocalSocket *owner = ownerOnly ? m_session.owner() : nullptr;
+    if (m_peers.isEmpty()) {
+        return;
+    }
+
+    const bool ownerOnly =
+        event.kind == EventKind::EditSelect || event.kind == EventKind::TestInput;
+    const QLocalSocket *owner = ownerOnly && m_session ? m_session->owner() : nullptr;
     if (ownerOnly && !owner) {
         return;
     }
@@ -1084,16 +1109,18 @@ void TestServer::broadcast(const ServerEvent &event, const QLocalSocket *exclude
             }
         }
     }
-    // Defer socket aborts until every healthy peer has received this frame so a
-    // disconnect transition cannot re-entrantly reorder snapshots.
-    for (QLocalSocket *broken : failed) {
-        broken->abort();
+    // Abort failed peers after delivering to healthy peers so disconnect callbacks
+    // cannot re-enter broadcast() and reorder snapshots.
+    for (QLocalSocket *socket : failed) {
+        if (socket->state() == QLocalSocket::ConnectedState) {
+            socket->abort();
+        }
     }
 }
 
-void TestServer::updateReconnectTimer()
+void ServiceServer::updateReconnectTimer()
 {
-    if (m_session.snapshot().mode == Mode::Fault) {
+    if (m_session && m_session->needsReconnectPolling()) {
         if (!m_reconnectTimer.isActive()) {
             m_reconnectTimer.start();
         }
@@ -1102,18 +1129,29 @@ void TestServer::updateReconnectTimer()
     }
 }
 
-void TestServer::stop(QLocalSocket &socket, const QString &id)
+void ServiceServer::stop(QLocalSocket &socket, const QString &id)
 {
+    m_stopping = true;
     m_reconnectTimer.stop();
     m_server.close();
-    (void)m_session.deactivate();
+    if (m_session) {
+        m_session->shutdown();
+    }
+    const auto peers = m_peers;
+    m_peers.clear();
+    for (const auto &peer : peers) {
+        if (peer.socket && peer.socket != &socket) {
+            peer.socket->disconnect(this);
+            peer.socket->abort();
+        }
+    }
     if (!sendFrame(socket, successReply(id))) {
-        emit stopped();
+        socket.abort();
+        emitStoppedOnce();
         return;
     }
-
-    connect(&socket, &QLocalSocket::disconnected, this, &TestServer::stopped);
-    QTimer::singleShot(timeoutMs, this, &TestServer::stopped);
+    connect(&socket, &QLocalSocket::disconnected, this, &ServiceServer::emitStoppedOnce);
+    QTimer::singleShot(timeoutMs, this, &ServiceServer::emitStoppedOnce);
     socket.disconnectFromServer();
 }
 

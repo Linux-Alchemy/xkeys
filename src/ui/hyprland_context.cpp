@@ -1,5 +1,7 @@
 #include "hyprland_context.h"
 
+#include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -10,7 +12,7 @@
 
 #include <algorithm>
 #include <array>
-#include <linux/input-event-codes.h>
+#include <sys/stat.h>
 #include <xkbcommon/xkbcommon.h>
 
 namespace xkeys
@@ -77,20 +79,67 @@ bool sameOrNumberedName(const QString &name, const QString &wanted)
     return numeric;
 }
 
+bool validXkbRules(const QString &value)
+{
+    return value.isEmpty() || value == QStringLiteral("evdev") || value == QStringLiteral("base") ||
+           value == QStringLiteral("xorg");
+}
+
+bool validXkbField(const QString &value, bool allowListAndVariant)
+{
+    if (value.size() > 512 || value.contains(QChar::Null) || value.contains(u'/') ||
+        value.contains(u'\\') || value.contains(QStringLiteral(".."))) {
+        return false;
+    }
+    return std::ranges::all_of(value, [allowListAndVariant](QChar ch) {
+        const char16_t u = ch.unicode();
+        const bool asciiAlnum =
+            (u >= u'a' && u <= u'z') || (u >= u'A' && u <= u'Z') || (u >= u'0' && u <= u'9');
+        if (asciiAlnum || u == u'_' || u == u'-' || u == u'.' || u == u'+') {
+            return true;
+        }
+        return allowListAndVariant &&
+               (u == u',' || u == u':' || u == u' ' || u == u'(' || u == u')');
+    });
+}
+
+QString resolveTrustedHyprctl()
+{
+    static const std::array candidates{
+        QStringLiteral("/usr/bin/hyprctl"),
+        QStringLiteral("/usr/local/bin/hyprctl"),
+    };
+    for (const auto &candidate : candidates) {
+        const QByteArray encoded = QFile::encodeName(candidate);
+        struct stat metadata{};
+        if (::stat(encoded.constData(), &metadata) == 0 && S_ISREG(metadata.st_mode) &&
+            (metadata.st_mode & (S_IWGRP | S_IWOTH)) == 0 && QFileInfo(candidate).isExecutable()) {
+            return candidate;
+        }
+    }
+    return {};
+}
+
 std::optional<LayoutNames> readLayout(const QJsonObject &object)
 {
     LayoutNames names;
+    const auto rulesItem = object.value(QStringLiteral("rules"));
+    const auto rulesName = rulesItem.toString();
+    if (!rulesItem.isString() || !validXkbRules(rulesName)) {
+        return std::nullopt;
+    }
+    names.rules = rulesName.toUtf8();
+
     const std::array fields{
-        std::pair{QStringLiteral("rules"), &LayoutNames::rules},
-        std::pair{QStringLiteral("model"), &LayoutNames::model},
-        std::pair{QStringLiteral("layout"), &LayoutNames::layout},
-        std::pair{QStringLiteral("variant"), &LayoutNames::variant},
-        std::pair{QStringLiteral("options"), &LayoutNames::options},
+        std::tuple{QStringLiteral("model"), &LayoutNames::model, false},
+        std::tuple{QStringLiteral("layout"), &LayoutNames::layout, true},
+        std::tuple{QStringLiteral("variant"), &LayoutNames::variant, true},
+        std::tuple{QStringLiteral("options"), &LayoutNames::options, true},
     };
-    for (const auto &[key, member] : fields) {
+    for (const auto &[key, member, allowList] : fields) {
         const auto item = object.value(key);
         const auto name = item.toString();
-        if (!item.isString() || name.size() > 512 || name.contains(QChar::Null)) {
+        if (!item.isString() || !validXkbField(name, allowList)) {
             return std::nullopt;
         }
         names.*member = name.toUtf8();
@@ -393,6 +442,10 @@ class HyprlandContext final : public ShortcutContext
             }
         });
         connect(deadline, &QTimer::timeout, process, &QProcess::kill);
+        if (m_program.isEmpty()) {
+            done({});
+            return;
+        }
         deadline->start(queryTimeoutMs);
         process->start(m_program, arguments);
     }
@@ -452,7 +505,7 @@ class HyprlandContext final : public ShortcutContext
 
     xkb_keysym_t symbolFor(int code) const
     {
-        if (code <= KEY_RESERVED || code >= BTN_MISC || code == KEY_UNKNOWN) {
+        if (!isSupportedKeyCode(code)) {
             return XKB_KEY_NoSymbol;
         }
         const auto keycode = static_cast<xkb_keycode_t>(code + 8);
@@ -550,7 +603,7 @@ class HyprlandContext final : public ShortcutContext
 
 std::unique_ptr<ShortcutContext> makeShortcutContext()
 {
-    return makeShortcutContext(QStringLiteral("hyprctl"));
+    return makeShortcutContext(resolveTrustedHyprctl());
 }
 
 std::unique_ptr<ShortcutContext> makeShortcutContext(const QString &hyprctlPath)

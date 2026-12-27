@@ -57,6 +57,21 @@ class FakeUiDevicePort final : public pad::DevicePort
     std::optional<Error> acquireError;
 };
 
+class FakeUiOutputDevice final : public pad::OutputDevice
+{
+  public:
+    Result<void> open() override
+    {
+        opened = true;
+        return Result<void>::success();
+    }
+    Result<void> write(const OutputBatch &) override { return Result<void>::success(); }
+    void close() override { opened = false; }
+    bool isOpen() const override { return opened; }
+
+    bool opened = false;
+};
+
 class UiTestModeTest : public QObject
 {
     Q_OBJECT
@@ -82,7 +97,10 @@ class UiTestModeTest : public QObject
 
         auto portPtr = std::make_unique<FakeUiDevicePort>();
         auto *port = portPtr.get();
-        TestServer server(socketPath, profilesDir, std::move(portPtr));
+        auto outPtr = std::make_unique<FakeUiOutputDevice>();
+        auto *out = outPtr.get();
+        ServiceServer server(socketPath, profilesDir, std::move(portPtr), ipc::sameUserPeer,
+                             std::move(outPtr));
         QVERIFY2(server.error().isEmpty(), qPrintable(server.error()));
 
         Controller controller;
@@ -101,9 +119,10 @@ class UiTestModeTest : public QObject
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
         QVERIFY(window != nullptr);
 
-        controller.startHardwareTest(socketPath, profilesDir);
+        controller.startLive(socketPath, profilesDir);
         QTRY_VERIFY_WITH_TIMEOUT(controller.connected() && !controller.pending(), 5000);
-        QVERIFY(controller.hardwareTestMode());
+        QVERIFY(controller.liveMode());
+        QVERIFY(!out->isOpen());
         QCOMPARE(controller.mode(), QStringLiteral("Inactive"));
         QCOMPARE(controller.profiles().size(), 1);
 
@@ -115,6 +134,7 @@ class UiTestModeTest : public QObject
         QTRY_VERIFY_WITH_TIMEOUT(
             controller.mode() == QStringLiteral("Test") && !controller.pending(), 5000);
         QVERIFY(port->isAcquired());
+        QVERIFY(!out->isOpen());
         QVERIFY(!controller.previewing());
 
         // Bound physical press lights keypad and updates TestPopup.
@@ -185,7 +205,7 @@ class UiTestModeTest : public QObject
         QVERIFY(fakeServer.listen(fakePath));
 
         Controller client;
-        client.startHardwareTest(fakePath, profilesDir);
+        client.startLive(fakePath, profilesDir);
         QTRY_VERIFY_WITH_TIMEOUT(fakeServer.hasPendingConnections(), 5000);
         std::unique_ptr<QLocalSocket> peer(fakeServer.nextPendingConnection());
         QTRY_VERIFY_WITH_TIMEOUT(peer->canReadLine(), 5000);
@@ -207,7 +227,7 @@ class UiTestModeTest : public QObject
         sendJson(ipc::successReply(helloReq.value(QStringLiteral("id")).toString(),
                                    {{QStringLiteral("state"), ipc::snapshotToJson(suppressed)},
                                     {QStringLiteral("profilesDir"), profilesDir},
-                                    {QStringLiteral("outputEnabled"), false}}));
+                                    {QStringLiteral("outputEnabled"), true}}));
         QTRY_VERIFY_WITH_TIMEOUT(peer->canReadLine(), 5000);
         const auto profilesReq = QJsonDocument::fromJson(peer->readLine()).object();
         QCOMPARE(profilesReq.value(QStringLiteral("op")).toString(), QStringLiteral("profiles"));
@@ -220,6 +240,40 @@ class UiTestModeTest : public QObject
         QTRY_VERIFY_WITH_TIMEOUT(client.connected() && !client.pending(), 5000);
         QCOMPARE(client.mode(), QStringLiteral("Suppressed"));
         QVERIFY(client.errorText().isEmpty());
+    }
+
+    void rejectsAsyncServerEventBeforeHelloVerified()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString fakePath = dir.filePath(QStringLiteral("prehello.sock"));
+        const QString profilesDir = dir.filePath(QStringLiteral("profiles"));
+
+        QLocalServer fakeServer;
+        fakeServer.setSocketOptions(QLocalServer::UserAccessOption);
+        QVERIFY(fakeServer.listen(fakePath));
+
+        Controller client;
+        client.startLive(fakePath, profilesDir);
+        QTRY_VERIFY_WITH_TIMEOUT(fakeServer.hasPendingConnections(), 5000);
+        std::unique_ptr<QLocalSocket> peer(fakeServer.nextPendingConnection());
+        QTRY_VERIFY_WITH_TIMEOUT(peer->canReadLine(), 5000);
+        (void)peer->readLine();
+
+        ipc::Snapshot spoofed;
+        spoofed.mode = ipc::Mode::Active;
+        spoofed.activeId = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        spoofed.activeName = QStringLiteral("Spoofed");
+        spoofed.activeRevision = 1;
+        peer->write(QJsonDocument(ipc::makeEvent(ipc::ServerEvent{
+                                      ipc::EventKind::StateChanged, spoofed, std::nullopt, {}, {}}))
+                        .toJson(QJsonDocument::Compact) +
+                    '\n');
+        peer->flush();
+
+        QTRY_VERIFY_WITH_TIMEOUT(!client.errorText().isEmpty(), 5000);
+        QVERIFY(!client.connected());
+        QCOMPARE(client.mode(), QStringLiteral("Inactive"));
     }
 };
 

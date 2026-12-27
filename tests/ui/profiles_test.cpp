@@ -91,8 +91,8 @@ class UiProfilesActivationTest : public QObject
         auto *port = portPtr.get();
         auto outPtr = std::make_unique<FakeLiveUiOutput>();
         auto *out = outPtr.get();
-        TestServer server(socketPath, profilesDir, std::move(portPtr), ipc::sameUserPeer,
-                          std::move(outPtr));
+        ServiceServer server(socketPath, profilesDir, std::move(portPtr), ipc::sameUserPeer,
+                             std::move(outPtr));
         QVERIFY2(server.error().isEmpty(), qPrintable(server.error()));
 
         QStringList warnings;
@@ -115,7 +115,6 @@ class UiProfilesActivationTest : public QObject
             controller.startLive(socketPath, profilesDir);
             QTRY_VERIFY_WITH_TIMEOUT(controller.connected() && !controller.pending(), 5000);
             QVERIFY(controller.liveMode());
-            QVERIFY(controller.physicalMode());
             QCOMPARE(controller.mode(), QStringLiteral("Inactive"));
             QCOMPARE(controller.profiles().size(), 2);
 
@@ -194,38 +193,24 @@ class UiProfilesActivationTest : public QObject
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QLatin1Char('\n'))));
     }
 
-    void rejectsLiveVsHardwareTestCapabilityMismatchOnSharedSocket()
+    void rejectsLiveCapabilityMismatchOnSharedSocket()
     {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString socketPath = dir.filePath(QStringLiteral("service.sock"));
         const QString profilesDir = dir.filePath(QStringLiteral("profiles"));
 
-        // 1. Live client connecting to a Test-only daemon (output == nullptr) fails closed.
-        {
-            TestServer testOnlyServer(socketPath, profilesDir, std::make_unique<FakeLiveUiPort>(),
-                                      ipc::sameUserPeer, nullptr);
-            QVERIFY2(testOnlyServer.error().isEmpty(), qPrintable(testOnlyServer.error()));
+        // Live client connecting to a daemon without output capability (output == nullptr) fails
+        // closed.
+        ServiceServer noOutputServer(socketPath, profilesDir, std::make_unique<FakeLiveUiPort>(),
+                                     ipc::sameUserPeer, nullptr);
+        QVERIFY2(noOutputServer.error().isEmpty(), qPrintable(noOutputServer.error()));
 
-            Controller liveClient;
-            liveClient.startLive(socketPath, profilesDir);
-            QTRY_VERIFY_WITH_TIMEOUT(!liveClient.errorText().isEmpty(), 5000);
-            QVERIFY(!liveClient.connected());
-            QVERIFY(liveClient.errorText().contains(QStringLiteral("Test-only service")));
-        }
-
-        // 2. Hardware-test client connecting to a Live daemon fails closed.
-        {
-            TestServer liveServer(socketPath, profilesDir, std::make_unique<FakeLiveUiPort>(),
-                                  ipc::sameUserPeer, std::make_unique<FakeLiveUiOutput>());
-            QVERIFY2(liveServer.error().isEmpty(), qPrintable(liveServer.error()));
-
-            Controller testClient;
-            testClient.startHardwareTest(socketPath, profilesDir);
-            QTRY_VERIFY_WITH_TIMEOUT(!testClient.errorText().isEmpty(), 5000);
-            QVERIFY(!testClient.connected());
-            QVERIFY(testClient.errorText().contains(QStringLiteral("Live service")));
-        }
+        Controller liveClient;
+        liveClient.startLive(socketPath, profilesDir);
+        QTRY_VERIFY_WITH_TIMEOUT(!liveClient.errorText().isEmpty(), 5000);
+        QVERIFY(!liveClient.connected());
+        QVERIFY(liveClient.errorText().contains(QStringLiteral("without output capability")));
     }
 };
 
