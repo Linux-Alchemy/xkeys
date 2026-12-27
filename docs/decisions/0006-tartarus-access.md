@@ -1,6 +1,6 @@
 # ADR 0006 — Session-user Tartarus access for physical Test mode
 
-- **Status:** Accepted for Phase 3; physical acceptance pending
+- **Status:** Accepted (physical Tartarus Test matrix accepted 2026-12-12; standalone `--hardware-test` CLI flag subsequently retired in favour of `Test` mode inside `--live`)
 - **Date:** 2026-11-15
 - **Extends:** [ADR 0004](0004-device-access.md), the accepted keyboard-recording policy
 

@@ -28,7 +28,7 @@ class ServiceClient : public QObject
 
   public:
     enum class State { Disconnected, Connecting, Handshake, Ready };
-    enum class ServiceMode { Demo, HardwareTest, Live };
+    enum class ServiceMode { Demo, Live };
 
     explicit ServiceClient(QObject *parent = nullptr);
     ~ServiceClient() override;
@@ -75,6 +75,7 @@ class ServiceClient : public QObject
     std::optional<ipc::Request> m_pending;
     std::optional<std::pair<ipc::Operation, QJsonObject>> m_queued;
     bool m_launched = false;
+    bool m_helloVerified = false;
     QElapsedTimer m_startClock;
     QTimer m_retry;
     QTimer m_deadline;

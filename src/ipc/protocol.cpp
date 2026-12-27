@@ -100,7 +100,7 @@ bool validArgs(const Request &request)
 int supportedKey(const QJsonValue &value)
 {
     const int code = value.toInt(-1);
-    return code > KEY_RESERVED && code < BTN_MISC && code != KEY_UNKNOWN ? code : -1;
+    return isSupportedKeyCode(code) ? code : -1;
 }
 
 QJsonArray keysToJson(const QList<int> &keys)
@@ -385,9 +385,9 @@ std::optional<Snapshot> snapshotFromJson(const QJsonObject &object)
     }
 
     auto validActiveIdentity = [&] {
-        auto profile = makeBlankProfile(id.toString(), name.toString());
-        profile.revision = revision.toInteger();
-        return profile.revision > 0 && static_cast<bool>(validateProfile(profile));
+        const Revision rev = revision.toInteger(-1);
+        return rev > 0 && static_cast<bool>(validateProfileIdentity(
+                              defaultDeviceId(), id.toString(), name.toString(), rev));
     };
     auto emptyActiveIdentity = [&] {
         return id.toString().isEmpty() && name.toString().isEmpty() && revision == 0;
@@ -531,11 +531,9 @@ bool validMetadata(const QJsonObject &object)
         !object.value(QStringLiteral("thumbLayer")).isBool()) {
         return false;
     }
-    auto profile =
-        makeBlankProfile(object.value(QStringLiteral("id")).toString(),
-                         object.value(QStringLiteral("name")).toString(), device.toString());
-    profile.revision = revision;
-    return static_cast<bool>(validateProfile(profile));
+    return static_cast<bool>(
+        validateProfileIdentity(device.toString(), object.value(QStringLiteral("id")).toString(),
+                                object.value(QStringLiteral("name")).toString(), revision));
 }
 
 } // namespace xkeys::ipc

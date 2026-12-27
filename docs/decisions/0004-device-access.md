@@ -1,6 +1,6 @@
 # ADR 0004 — Unprivileged, temporary keyboard capture
 
-- **Status:** Accepted for the promoted recording implementation; physical acceptance pending
+- **Status:** Accepted (physical keyboard recording and fault-recovery trials accepted 2026-11-09)
 - **Date:** 2026-11-08
 
 ## Context

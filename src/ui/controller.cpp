@@ -31,6 +31,8 @@ Controller::Controller(std::unique_ptr<CaptureBackend> capture,
 {
     connect(&m_client, &ServiceClient::stateChanged, this, [this] {
         emit connectionChanged();
+        emit profileChanged();
+        emit controlLabelsChanged();
         emit recordingChanged();
     });
     connect(&m_client, &ServiceClient::pendingChanged, this, [this] {
@@ -54,7 +56,10 @@ Controller::Controller(std::unique_ptr<CaptureBackend> capture,
     connect(&m_client, &ServiceClient::eventReceived, this, &Controller::handleEvent);
 
     connect(&m_recording, &RecordingSession::changed, this, &Controller::recordingChanged);
-    connect(&m_recording, &RecordingSession::layoutChanged, this, &Controller::resolutionChanged);
+    connect(&m_recording, &RecordingSession::layoutChanged, this, [this] {
+        emit resolutionChanged();
+        emit controlLabelsChanged();
+    });
     connect(&m_recording, &RecordingSession::errorCleared, this, [this] { setError({}); });
 }
 
@@ -64,49 +69,30 @@ Controller::~Controller()
     m_recording.disconnect(this);
 }
 
-void Controller::startDemo(const QString &socketPath, const QString &profilesDir)
+void Controller::start(ServiceClient::ServiceMode mode, const QString &socketPath,
+                       const QString &profilesDir)
 {
     m_profiles.clear();
     m_selected.reset();
     emit profilesChanged();
     setError({});
     clearRuntime();
-    m_client.start(socketPath, profilesDir, ServiceClient::ServiceMode::Demo);
+    m_client.start(socketPath, profilesDir, mode);
     emit connectionChanged();
 }
 
-void Controller::startHardwareTest(const QString &socketPath, const QString &profilesDir)
+void Controller::startDemo(const QString &socketPath, const QString &profilesDir)
 {
-    m_profiles.clear();
-    m_selected.reset();
-    emit profilesChanged();
-    setError({});
-    clearRuntime();
-    m_client.start(socketPath, profilesDir, ServiceClient::ServiceMode::HardwareTest);
-    emit connectionChanged();
+    start(ServiceClient::ServiceMode::Demo, socketPath, profilesDir);
 }
 
 void Controller::startLive(const QString &socketPath, const QString &profilesDir)
 {
-    m_profiles.clear();
-    m_selected.reset();
-    emit profilesChanged();
-    setError({});
-    clearRuntime();
-    m_client.start(socketPath, profilesDir, ServiceClient::ServiceMode::Live);
-    emit connectionChanged();
+    start(ServiceClient::ServiceMode::Live, socketPath, profilesDir);
 }
 
 bool Controller::connected() const { return m_client.connected(); }
-bool Controller::hardwareTestMode() const
-{
-    return m_client.mode() == ServiceClient::ServiceMode::HardwareTest;
-}
 bool Controller::liveMode() const { return m_client.mode() == ServiceClient::ServiceMode::Live; }
-bool Controller::physicalMode() const
-{
-    return m_client.mode() != ServiceClient::ServiceMode::Demo;
-}
 bool Controller::pending() const { return m_client.pending(); }
 QString Controller::statusText() const { return m_client.statusText(); }
 QString Controller::errorText() const { return m_error; }
@@ -116,6 +102,8 @@ QString Controller::selectedControl() const
 {
     return editing() ? m_editControl : m_resolution.control;
 }
+
+bool Controller::selectedIsLayerControl() const { return isLayerControl(selectedControl()); }
 
 QString Controller::bindingLabel() const
 {
@@ -334,7 +322,7 @@ void Controller::editSelected()
 
 void Controller::activateSelected()
 {
-    if (canChange() && m_selected && !hardwareTestMode()) {
+    if (canChange() && m_selected) {
         m_recording.discard();
         sendRequest(Operation::Activate, selectedVersion());
     }
@@ -342,7 +330,7 @@ void Controller::activateSelected()
 
 void Controller::enterTestSelected()
 {
-    if (canChange() && m_selected && physicalMode()) {
+    if (canChange() && m_selected && liveMode()) {
         m_recording.discard();
         sendRequest(Operation::EnterTest, selectedVersion());
     }
@@ -350,7 +338,7 @@ void Controller::enterTestSelected()
 
 void Controller::resumeTest()
 {
-    if (canChange() && physicalMode()) {
+    if (canChange() && liveMode()) {
         m_recording.discard();
         if (!m_selected && !m_snapshot.activeId.isEmpty()) {
             setError({});
@@ -377,6 +365,7 @@ void Controller::setEditLayer(int layer)
         m_recording.discard();
         m_editLayer = layer;
         emit profileChanged();
+        emit controlLabelsChanged();
         emit resolutionChanged();
         emit recordingChanged();
     }
@@ -396,7 +385,7 @@ void Controller::clearBinding() { updateBinding({}); }
 
 void Controller::simulate(const QString &controlId, bool hold)
 {
-    if (canChange() && !previewing() && !physicalMode()) {
+    if (canChange() && !previewing() && !liveMode()) {
         const auto action = hold ? QStringLiteral("toggle") : QStringLiteral("tap");
         sendRequest(Operation::Input,
                     {{QStringLiteral("control"), controlId}, {QStringLiteral("action"), action}});
@@ -422,7 +411,7 @@ void Controller::selectControl(const QString &controlId)
     }
 }
 
-void Controller::stopDemo()
+void Controller::stopService()
 {
     if (canChange()) {
         m_recording.discard();
@@ -430,7 +419,7 @@ void Controller::stopDemo()
     }
 }
 
-void Controller::reconnectDemo()
+void Controller::reconnectService()
 {
     if (m_client.state() == ServiceClient::State::Disconnected) {
         m_profiles.clear();
@@ -510,6 +499,7 @@ void Controller::handleReply(const ServiceReply &reply)
     if (selectionChanged || reply.snapshot.has_value()) {
         emit simulationChanged();
         emit profileChanged();
+        emit controlLabelsChanged();
         emit resolutionChanged();
         emit recordingChanged();
     }
@@ -518,29 +508,40 @@ void Controller::handleReply(const ServiceReply &reply)
 void Controller::handleEvent(const ServerEvent &event)
 {
     const Mode previousMode = m_snapshot.mode;
+    const QString previousReason = m_snapshot.reason;
+    const int previousLayer = m_snapshot.activeLayer;
+    const bool wasEditing = editing();
+    const bool wasPreviewing = previewing();
     m_snapshot = event.snapshot;
     if (m_snapshot.mode != Mode::Edit || selectedProfileId() != m_snapshot.editProfileId) {
         clearEditLease();
     }
+    bool resolutionUpdated = false;
     switch (event.kind) {
     case EventKind::TestInput:
         setError({});
         if (event.resolution) {
             m_resolution = *event.resolution;
+            resolutionUpdated = true;
         }
         break;
     case EventKind::StateChanged:
-        if (m_snapshot.mode != Mode::Test) {
+        if (m_snapshot.mode != Mode::Test && !m_resolution.control.isEmpty()) {
             m_resolution = {};
+            resolutionUpdated = true;
         }
         if (previousMode != m_snapshot.mode &&
             (m_snapshot.mode == Mode::Test || m_snapshot.mode == Mode::Active)) {
             setError({});
+        } else if (m_snapshot.mode == Mode::Edit && previousReason != m_snapshot.reason &&
+                   m_snapshot.reason.startsWith(QStringLiteral("Bind by feel ready"))) {
+            setError({});
         }
         break;
     case EventKind::DeviceError:
-        if (m_snapshot.mode != Mode::Test) {
+        if (m_snapshot.mode != Mode::Test && !m_resolution.control.isEmpty()) {
             m_resolution = {};
+            resolutionUpdated = true;
         }
         setError(event.error);
         break;
@@ -549,9 +550,20 @@ void Controller::handleEvent(const ServerEvent &event)
         break;
     }
     emit simulationChanged();
-    emit profileChanged();
-    emit resolutionChanged();
-    emit recordingChanged();
+    const bool modeOrPreviewChanged =
+        previousMode != m_snapshot.mode || wasEditing != editing() || wasPreviewing != previewing();
+    if (modeOrPreviewChanged) {
+        emit profileChanged();
+    }
+    if (modeOrPreviewChanged || previousLayer != m_snapshot.activeLayer) {
+        emit controlLabelsChanged();
+    }
+    if (resolutionUpdated || modeOrPreviewChanged) {
+        emit resolutionChanged();
+    }
+    if (wasEditing != editing()) {
+        emit recordingChanged();
+    }
 }
 
 void Controller::clearRuntime()
@@ -563,6 +575,7 @@ void Controller::clearRuntime()
     m_resolution = {};
     emit simulationChanged();
     emit profileChanged();
+    emit controlLabelsChanged();
     emit resolutionChanged();
     emit recordingChanged();
 }

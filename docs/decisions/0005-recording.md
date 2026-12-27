@@ -50,8 +50,8 @@ per-device keybind policy for the eventual virtual keyboard, including shared
 modifier state across physical and virtual devices.
 
 The live editor (`xkeys --live`) enables keyboard recording by default once Edit
-mode is entered, while `--demo` and `--hardware-test` keep recording opt-in via
-`--recording`; ordinary simulation and headless tests cannot acquire hardware. Tests
+mode is entered, while `--demo` keeps recording opt-in via `--recording`; ordinary
+simulation and headless tests cannot acquire hardware. Tests
 use fake capture backends and device streams. Installed libevdev/libudev/xkbcommon
 are linked without package changes.
 The first physical check must include an ordinary chord, a harmless desktop-bound

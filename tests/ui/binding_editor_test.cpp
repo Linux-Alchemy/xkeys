@@ -184,8 +184,8 @@ class BindingEditorParityTest : public QObject
         auto *port = portPtr.get();
         auto outPtr = std::make_unique<FakeEditOutput>();
         auto *out = outPtr.get();
-        TestServer server(socketPath, profilesDir, std::move(portPtr), ipc::sameUserPeer,
-                          std::move(outPtr));
+        ServiceServer server(socketPath, profilesDir, std::move(portPtr), ipc::sameUserPeer,
+                             std::move(outPtr));
         QVERIFY2(server.error().isEmpty(), qPrintable(server.error()));
 
         auto capturePtr = std::make_unique<FakeEditorCapture>();
@@ -366,8 +366,8 @@ class BindingEditorParityTest : public QObject
             Error{ErrorCode::NotFound, QStringLiteral("No physical Tartarus V2 found.")};
         auto outPtr = std::make_unique<FakeEditOutput>();
         auto *out = outPtr.get();
-        TestServer server(socketPath, profilesDir, std::move(portPtr), ipc::sameUserPeer,
-                          std::move(outPtr));
+        ServiceServer server(socketPath, profilesDir, std::move(portPtr), ipc::sameUserPeer,
+                             std::move(outPtr));
         QVERIFY2(server.error().isEmpty(), qPrintable(server.error()));
 
         Controller controller(std::make_unique<FakeEditorCapture>(),
@@ -402,6 +402,26 @@ class BindingEditorParityTest : public QObject
             second.editSelected();
             QTRY_VERIFY_WITH_TIMEOUT(second.editing() && !second.pending(), 5000);
             QVERIFY(port->isAcquired());
+
+            // Unplugging during Edit keeps Edit usable by mouse, surfaces disconnect, and
+            // replugging automatically re-acquires bind-by-feel and clears the disconnect note.
+            port->acquireError =
+                Error{ErrorCode::NotFound, QStringLiteral("No physical Tartarus V2 found.")};
+            port->unplug(QStringLiteral("Tartarus disconnected."));
+            QTRY_VERIFY_WITH_TIMEOUT(
+                second.modeReason().contains(QStringLiteral("disconnected during Edit")), 5000);
+            QVERIFY(second.errorText().contains(QStringLiteral("disconnected during Edit")));
+            QVERIFY(second.editing());
+            QVERIFY(!port->isAcquired());
+
+            port->acquireError.reset();
+            server.session().pollReconnect();
+            QTRY_VERIFY_WITH_TIMEOUT(
+                second.modeReason().contains(QStringLiteral("Bind by feel ready")), 5000);
+            QVERIFY(second.errorText().isEmpty());
+            QVERIFY(port->isAcquired());
+            port->send(QStringLiteral("key03"), ControlEventType::Press);
+            QTRY_COMPARE_WITH_TIMEOUT(second.selectedControl(), QStringLiteral("key03"), 5000);
         }
         QCoreApplication::processEvents();
         QTest::qWait(50);

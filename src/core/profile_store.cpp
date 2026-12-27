@@ -9,12 +9,20 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLockFile>
-#include <QSaveFile>
 #include <QSet>
 #include <QUuid>
 
 #include <algorithm>
-#include <linux/input-event-codes.h>
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
+#include <grp.h>
+#include <pwd.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <vector>
 
 namespace xkeys
 {
@@ -44,23 +52,6 @@ bool validText(const QString &text)
            });
 }
 
-bool isModifier(int code)
-{
-    switch (code) {
-    case KEY_LEFTCTRL:
-    case KEY_RIGHTCTRL:
-    case KEY_LEFTSHIFT:
-    case KEY_RIGHTSHIFT:
-    case KEY_LEFTALT:
-    case KEY_RIGHTALT:
-    case KEY_LEFTMETA:
-    case KEY_RIGHTMETA:
-        return true;
-    default:
-        return false;
-    }
-}
-
 QString bindingError(const Binding &binding)
 {
     if (!validText(binding.label)) {
@@ -76,7 +67,7 @@ QString bindingError(const Binding &binding)
     QSet<int> seen;
     bool hasOrdinaryKey = false;
     for (const int code : binding.chord) {
-        if (code <= KEY_RESERVED || code >= BTN_MISC || code == KEY_UNKNOWN) {
+        if (!isSupportedKeyCode(code)) {
             return QStringLiteral("Unsupported keyboard keycode %1.").arg(code);
         }
         if (seen.contains(code)) {
@@ -84,7 +75,7 @@ QString bindingError(const Binding &binding)
         }
         seen.insert(code);
 
-        if (isModifier(code)) {
+        if (isModifierKey(code)) {
             if (hasOrdinaryKey) {
                 return QStringLiteral("Modifier keys must precede ordinary keys.");
             }
@@ -95,9 +86,189 @@ QString bindingError(const Binding &binding)
     return {};
 }
 
+class FdGuard
+{
+  public:
+    explicit FdGuard(int fd) : m_fd(fd) {}
+    ~FdGuard()
+    {
+        if (m_fd >= 0) {
+            ::close(m_fd);
+        }
+    }
+    FdGuard(const FdGuard &) = delete;
+    FdGuard &operator=(const FdGuard &) = delete;
+
+    int get() const { return m_fd; }
+    bool valid() const { return m_fd >= 0; }
+
+  private:
+    int m_fd = -1;
+};
+
+QString atomicWritePrivateFile(const QString &path, const QByteArray &bytes)
+{
+    const QByteArray target = QFile::encodeName(path);
+    struct stat existing{};
+    if (::lstat(target.constData(), &existing) == 0) {
+        if (!S_ISREG(existing.st_mode)) {
+            return QStringLiteral("Target path is not a regular file.");
+        }
+        if (::access(target.constData(), W_OK) != 0) {
+            return QString::fromLocal8Bit(std::strerror(errno));
+        }
+    } else if (errno != ENOENT) {
+        return QString::fromLocal8Bit(std::strerror(errno));
+    }
+
+    const QByteArray tmpl = target + ".tmp.XXXXXX";
+    std::vector<char> mutableTemplate(tmpl.cbegin(), tmpl.cend());
+    mutableTemplate.push_back('\0');
+
+    const FdGuard fd(::mkostemp(mutableTemplate.data(), O_CLOEXEC));
+    if (!fd.valid()) {
+        return QString::fromLocal8Bit(std::strerror(errno));
+    }
+    const auto cleanup = [&] { (void)::unlink(mutableTemplate.data()); };
+
+    if (::fchmod(fd.get(), 0600) != 0) {
+        const int err = errno;
+        cleanup();
+        return QString::fromLocal8Bit(std::strerror(err));
+    }
+
+    qsizetype offset = 0;
+    while (offset < bytes.size()) {
+        const ssize_t written = ::write(fd.get(), bytes.constData() + offset,
+                                        static_cast<std::size_t>(bytes.size() - offset));
+        if (written < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            const int err = errno;
+            cleanup();
+            return QString::fromLocal8Bit(std::strerror(err));
+        }
+        offset += static_cast<qsizetype>(written);
+    }
+
+    if (::fsync(fd.get()) != 0 || ::rename(mutableTemplate.data(), target.constData()) != 0) {
+        const int err = errno;
+        cleanup();
+        return QString::fromLocal8Bit(std::strerror(err));
+    }
+    return {};
+}
+
+bool isPrivatePrimaryGroup(gid_t gid)
+{
+    if (gid != getegid()) {
+        return false;
+    }
+    long grBufSize = ::sysconf(_SC_GETGR_R_SIZE_MAX);
+    if (grBufSize < 1024 || grBufSize > 65536) {
+        grBufSize = 4096;
+    }
+    std::vector<char> grBuffer(static_cast<std::size_t>(grBufSize));
+    struct group grEntry{};
+    struct group *grResult = nullptr;
+    if (::getgrgid_r(gid, &grEntry, grBuffer.data(), grBuffer.size(), &grResult) != 0 ||
+        !grResult || !grResult->gr_name) {
+        return false;
+    }
+
+    long pwBufSize = ::sysconf(_SC_GETPW_R_SIZE_MAX);
+    if (pwBufSize < 1024 || pwBufSize > 65536) {
+        pwBufSize = 4096;
+    }
+    std::vector<char> pwBuffer(static_cast<std::size_t>(pwBufSize));
+    struct passwd pwEntry{};
+    struct passwd *pwResult = nullptr;
+    if (::getpwuid_r(geteuid(), &pwEntry, pwBuffer.data(), pwBuffer.size(), &pwResult) != 0 ||
+        !pwResult || !pwResult->pw_name) {
+        return false;
+    }
+
+    if (std::strcmp(grResult->gr_name, pwResult->pw_name) != 0) {
+        return false;
+    }
+    if (grResult->gr_mem) {
+        for (char **member = grResult->gr_mem; *member != nullptr; ++member) {
+            if (std::strcmp(*member, pwResult->pw_name) != 0) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool hasUnsafeWriteBits(const struct stat &metadata)
+{
+    if ((metadata.st_mode & S_IWOTH) != 0) {
+        return true;
+    }
+    return (metadata.st_mode & S_IWGRP) != 0 && !isPrivatePrimaryGroup(metadata.st_gid);
+}
+
+bool createPrivateDirectoryTree(const QString &path)
+{
+    const QString cleaned = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+    QStringList missing;
+    QString probe = cleaned;
+    while (!probe.isEmpty()) {
+        const QFileInfo info(probe);
+        if (info.isSymLink()) {
+            return false;
+        }
+        if (info.exists()) {
+            if (!info.isDir()) {
+                return false;
+            }
+            break;
+        }
+        missing.prepend(probe);
+        const QString parent = QFileInfo(probe).absolutePath();
+        if (parent == probe) {
+            return false;
+        }
+        probe = parent;
+    }
+
+    for (const QString &dirPath : missing) {
+        const QByteArray encoded = QFile::encodeName(dirPath);
+        if (::mkdir(encoded.constData(), 0700) != 0 && errno != EEXIST) {
+            return false;
+        }
+        if (::chmod(encoded.constData(), 0700) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool hasSafeAncestors(const QString &absolutePath)
+{
+    QDir dir(absolutePath);
+    while (dir.cdUp()) {
+        const QString ancestor = dir.absolutePath();
+        const QByteArray encoded = QFile::encodeName(ancestor);
+        struct stat metadata{};
+        if (::lstat(encoded.constData(), &metadata) != 0 || !S_ISDIR(metadata.st_mode)) {
+            return false;
+        }
+        if (hasUnsafeWriteBits(metadata) && (metadata.st_mode & S_ISVTX) == 0) {
+            return false;
+        }
+        if (dir.isRoot()) {
+            break;
+        }
+    }
+    return true;
+}
+
 Result<bool> inspectRoot(const QString &root)
 {
-    if (root.isEmpty()) {
+    if (root.isEmpty() || root.contains(QChar::Null)) {
         return Result<bool>::failure(ErrorCode::Invalid,
                                      QStringLiteral("Profile directory is empty."));
     }
@@ -106,12 +277,59 @@ Result<bool> inspectRoot(const QString &root)
         return Result<bool>::failure(ErrorCode::Invalid,
                                      QStringLiteral("Profile directory is a symbolic link."));
     }
+    const QString cleaned = QDir::cleanPath(info.absoluteFilePath());
     if (!info.exists()) {
+        // Walk up to the nearest existing ancestor and verify it is not symlinked or unsafe.
+        QString probe = cleaned;
+        while (!probe.isEmpty()) {
+            const QFileInfo probeInfo(probe);
+            if (probeInfo.isSymLink()) {
+                return Result<bool>::failure(
+                    ErrorCode::Invalid,
+                    QStringLiteral("Profile directory ancestor is a symbolic link."));
+            }
+            if (probeInfo.exists()) {
+                if (!probeInfo.isDir() || probeInfo.canonicalFilePath() != probe ||
+                    !hasSafeAncestors(probe)) {
+                    return Result<bool>::failure(
+                        ErrorCode::Invalid,
+                        QStringLiteral("Profile directory has an unsafe ancestor path."));
+                }
+                const QByteArray encoded = QFile::encodeName(probe);
+                struct stat metadata{};
+                if (::lstat(encoded.constData(), &metadata) != 0 || !S_ISDIR(metadata.st_mode) ||
+                    (hasUnsafeWriteBits(metadata) && (metadata.st_mode & S_ISVTX) == 0)) {
+                    return Result<bool>::failure(
+                        ErrorCode::Invalid,
+                        QStringLiteral("Profile directory has an unsafe ancestor path."));
+                }
+                break;
+            }
+            const QString parent = QFileInfo(probe).absolutePath();
+            if (parent == probe) {
+                break;
+            }
+            probe = parent;
+        }
         return Result<bool>::success(false);
     }
     if (!info.isDir() || !info.isReadable() || !info.isExecutable()) {
         return Result<bool>::failure(ErrorCode::Io,
                                      QStringLiteral("Cannot read profile directory %1.").arg(root));
+    }
+    if (info.canonicalFilePath() != cleaned || !hasSafeAncestors(cleaned)) {
+        return Result<bool>::failure(
+            ErrorCode::Invalid,
+            QStringLiteral("Profile directory must be a canonical path with safe ancestors."));
+    }
+    const QByteArray encoded = QFile::encodeName(cleaned);
+    struct stat metadata{};
+    if (::lstat(encoded.constData(), &metadata) != 0 || !S_ISDIR(metadata.st_mode) ||
+        metadata.st_uid != geteuid() || hasUnsafeWriteBits(metadata)) {
+        return Result<bool>::failure(
+            ErrorCode::Invalid,
+            QStringLiteral(
+                "Profile directory must be owned by this user and not shared-writable."));
     }
     return Result<bool>::success(true);
 }
@@ -153,28 +371,47 @@ Profile makeBlankProfile(const ProfileId &id, const QString &name, const DeviceI
     return profile;
 }
 
-Result<void> validateProfile(const Profile &profile)
+Result<void> validateProfileIdentity(const DeviceId &device, const ProfileId &id,
+                                     const QString &name, Revision revision)
 {
-    const auto *spec = findDeviceSpec(profile.device);
-    if (!spec) {
+    if (!findDeviceSpec(device)) {
         return Result<void>::failure(ErrorCode::Invalid,
                                      QStringLiteral("Unsupported profile device."));
     }
-    if (!validId(profile.id)) {
+    if (!validId(id)) {
         return Result<void>::failure(ErrorCode::Invalid,
                                      QStringLiteral("Profile ID must be a lowercase UUID."));
     }
-    const QString &name = profile.name;
     if (name.isEmpty() || name != name.trimmed() || !validText(name) || name.contains(u'/') ||
         name.contains(u'\\') || name == QStringLiteral(".") || name == QStringLiteral("..")) {
         return Result<void>::failure(
             ErrorCode::Invalid, QStringLiteral("Use a trimmed profile name of 1 to 80 characters "
                                                "without path separators or control characters."));
     }
-    if (profile.revision < 0 || profile.revision > maxRevision) {
+    if (revision < 0 || revision > maxRevision) {
         return Result<void>::failure(ErrorCode::Invalid,
                                      QStringLiteral("Invalid profile revision."));
     }
+    return Result<void>::success();
+}
+
+Result<void> validateBinding(const Binding &binding)
+{
+    const QString error = bindingError(binding);
+    if (!error.isEmpty()) {
+        return Result<void>::failure(ErrorCode::Invalid, error);
+    }
+    return Result<void>::success();
+}
+
+Result<void> validateProfile(const Profile &profile)
+{
+    const auto identity =
+        validateProfileIdentity(profile.device, profile.id, profile.name, profile.revision);
+    if (!identity) {
+        return identity;
+    }
+    const auto *spec = findDeviceSpec(profile.device);
     for (std::size_t index = 0; index < profile.layers.size(); ++index) {
         const auto &layer = profile.layers[index];
         if (layer.size() != spec->controls.size()) {
@@ -321,33 +558,62 @@ Result<Profile> ProfileStore::load(const ProfileId &id) const
         return Result<Profile>::failure(root.error().code, root.error().message);
     }
 
-    const QFileInfo info(profilePath(id));
-    if (info.isSymLink() || (info.exists() && !info.isFile())) {
+    const QString path = profilePath(id);
+    const QString fileName = QFileInfo(path).fileName();
+    const QByteArray encoded = QFile::encodeName(path);
+    const FdGuard fd(::open(encoded.constData(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+    if (!fd.valid()) {
+        const int openErr = errno;
+        if (openErr == ENOENT) {
+            return Result<Profile>::failure(ErrorCode::NotFound,
+                                            QStringLiteral("Profile %1 was not found.").arg(id));
+        }
+        if (openErr == ELOOP) {
+            return Result<Profile>::failure(
+                ErrorCode::Invalid,
+                QStringLiteral("Profile file %1 must be a regular file.").arg(fileName));
+        }
         return Result<Profile>::failure(
-            ErrorCode::Invalid,
-            QStringLiteral("Profile file %1 must be a regular file.").arg(info.fileName()));
-    }
-    if (!info.exists()) {
-        return Result<Profile>::failure(ErrorCode::NotFound,
-                                        QStringLiteral("Profile %1 was not found.").arg(id));
+            ErrorCode::Io, QStringLiteral("Cannot open profile %1. %2")
+                               .arg(fileName, QString::fromLocal8Bit(std::strerror(openErr))));
     }
 
-    QFile file(info.filePath());
-    if (!file.open(QIODevice::ReadOnly)) {
+    struct stat metadata{};
+    if (::fstat(fd.get(), &metadata) != 0 || !S_ISREG(metadata.st_mode)) {
         return Result<Profile>::failure(
-            ErrorCode::Io,
-            QStringLiteral("Cannot open profile %1. %2").arg(info.fileName(), file.errorString()));
+            ErrorCode::Invalid,
+            QStringLiteral("Profile file %1 must be a regular file.").arg(fileName));
     }
-    const QByteArray bytes = file.read(maxProfileBytes + 1);
-    if (file.error() != QFileDevice::NoError) {
+    if (metadata.st_uid != geteuid() || hasUnsafeWriteBits(metadata)) {
         return Result<Profile>::failure(
-            ErrorCode::Io,
-            QStringLiteral("Cannot read profile %1. %2").arg(info.fileName(), file.errorString()));
+            ErrorCode::Invalid,
+            QStringLiteral("Profile file %1 must be owned by this user and not shared-writable.")
+                .arg(fileName));
+    }
+
+    QByteArray bytes;
+    bytes.reserve(static_cast<qsizetype>(std::min<qint64>(metadata.st_size, maxProfileBytes + 1)));
+    char buffer[4096];
+    while (bytes.size() <= maxProfileBytes) {
+        const ssize_t chunk = ::read(fd.get(), buffer,
+                                     static_cast<std::size_t>(std::min<qint64>(
+                                         sizeof(buffer), maxProfileBytes + 1 - bytes.size())));
+        if (chunk == 0) {
+            break;
+        }
+        if (chunk < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return Result<Profile>::failure(
+                ErrorCode::Io, QStringLiteral("Cannot read profile %1. %2")
+                                   .arg(fileName, QString::fromLocal8Bit(std::strerror(errno))));
+        }
+        bytes.append(buffer, static_cast<qsizetype>(chunk));
     }
     if (bytes.size() > maxProfileBytes) {
         return Result<Profile>::failure(
-            ErrorCode::Invalid,
-            QStringLiteral("Profile file %1 exceeds 256 KiB.").arg(info.fileName()));
+            ErrorCode::Invalid, QStringLiteral("Profile file %1 exceeds 256 KiB.").arg(fileName));
     }
 
     QJsonParseError error{};
@@ -355,25 +621,25 @@ Result<Profile> ProfileStore::load(const ProfileId &id) const
     if (error.error != QJsonParseError::NoError) {
         return Result<Profile>::failure(ErrorCode::Invalid,
                                         QStringLiteral("Invalid JSON in profile file %1. %2")
-                                            .arg(info.fileName(), error.errorString()));
+                                            .arg(fileName, error.errorString()));
     }
     if (!document.isObject()) {
         return Result<Profile>::failure(
             ErrorCode::Invalid,
-            QStringLiteral("Profile file %1 must contain a JSON object.").arg(info.fileName()));
+            QStringLiteral("Profile file %1 must contain a JSON object.").arg(fileName));
     }
 
     auto profile = profileFromJson(document.object());
     if (!profile) {
         return Result<Profile>::failure(
             profile.error().code,
-            QStringLiteral("Profile file %1. %2").arg(info.fileName(), profile.error().message));
+            QStringLiteral("Profile file %1. %2").arg(fileName, profile.error().message));
     }
     if (profile.value().id != id || profile.value().revision == 0) {
         return Result<Profile>::failure(
             ErrorCode::Invalid,
             QStringLiteral("Profile file %1 must match its ID and have a saved revision.")
-                .arg(info.fileName()));
+                .arg(fileName));
     }
     return profile;
 }
@@ -437,7 +703,7 @@ Result<Revision> ProfileStore::save(const Profile &profile, Revision expected)
             return Result<Revision>::failure(ErrorCode::Conflict,
                                              QStringLiteral("The saved profile no longer exists."));
         }
-        if (!QDir().mkpath(m_root)) {
+        if (!createPrivateDirectoryTree(m_root)) {
             return Result<Revision>::failure(
                 ErrorCode::Io, QStringLiteral("Cannot create the profile directory."));
         }
@@ -479,12 +745,11 @@ Result<Revision> ProfileStore::save(const Profile &profile, Revision expected)
     Profile updated = profile;
     updated.revision = expected + 1;
     const QByteArray bytes = QJsonDocument(profileToJson(updated)).toJson(QJsonDocument::Compact);
-    QSaveFile file(profilePath(profile.id));
-    file.setDirectWriteFallback(false);
-    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
+    const QString writeError = atomicWritePrivateFile(profilePath(profile.id), bytes);
+    if (!writeError.isEmpty()) {
         return Result<Revision>::failure(
             ErrorCode::Io,
-            QStringLiteral("Cannot save profile %1. %2").arg(profile.id, file.errorString()));
+            QStringLiteral("Cannot save profile %1. %2").arg(profile.id, writeError));
     }
     return Result<Revision>::success(updated.revision);
 }

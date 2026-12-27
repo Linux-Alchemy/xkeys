@@ -7,12 +7,15 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 set(CMAKE_AUTOMOC ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 if(NOT CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
     message(FATAL_ERROR "xkeys supports GCC and Clang on Linux.")
 endif()
 
-add_compile_options(-Wall -Wextra -Wpedantic -Werror)
+add_compile_options(-Wall -Wextra -Wpedantic -Werror -fstack-protector-strong)
+add_compile_definitions($<$<NOT:$<CONFIG:Debug>>:_FORTIFY_SOURCE=3>)
+add_link_options(-Wl,-z,relro,-z,now)
 
 option(XKEYS_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 if(XKEYS_ENABLE_SANITIZERS)
@@ -33,22 +36,22 @@ add_executable(xkeys_build_smoke tests/build_smoke.cpp)
 target_link_libraries(xkeys_build_smoke PRIVATE Qt6::Core Qt6::Test)
 add_test(NAME build_smoke COMMAND xkeys_build_smoke)
 
-add_library(xkeys_demo STATIC
+add_library(xkeys_core STATIC
     src/core/device_spec.cpp
     src/core/profile_store.cpp
     src/core/remapper.cpp
     src/ipc/endpoint.cpp
     src/ipc/protocol.cpp)
-target_include_directories(xkeys_demo PUBLIC "${PROJECT_SOURCE_DIR}/src")
-target_link_libraries(xkeys_demo PUBLIC Qt6::Core Qt6::Network)
+target_include_directories(xkeys_core PUBLIC "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(xkeys_core PUBLIC Qt6::Core Qt6::Network)
 
 add_executable(xkeys_profile_test tests/core/profile_test.cpp)
-target_link_libraries(xkeys_profile_test PRIVATE xkeys_demo Qt6::Test)
+target_link_libraries(xkeys_profile_test PRIVATE xkeys_core Qt6::Test)
 add_test(NAME profiles COMMAND xkeys_profile_test)
 set_tests_properties(profiles PROPERTIES LABELS profiles TIMEOUT 30)
 
 add_executable(xkeys_remapper_test tests/core/remapper_test.cpp)
-target_link_libraries(xkeys_remapper_test PRIVATE xkeys_demo Qt6::Test)
+target_link_libraries(xkeys_remapper_test PRIVATE xkeys_core Qt6::Test)
 add_test(NAME remapper COMMAND xkeys_remapper_test)
 set_tests_properties(remapper PROPERTIES LABELS remapper TIMEOUT 30)
 
@@ -72,11 +75,15 @@ target_link_libraries(xkeys_keyboard_capture PUBLIC xkeys_keyboard_inventory
 add_library(xkeys_tartarus_device STATIC src/linux/tartarus_device.cpp)
 target_link_libraries(xkeys_tartarus_device PUBLIC xkeys_linux_input PRIVATE PkgConfig::LIBUDEV)
 
-add_library(xkeys_pad_capture STATIC src/linux/event_io.h src/linux/event_io.cpp src/linux/pad_observation.cpp)
+add_library(xkeys_pad_capture STATIC
+    src/linux/tartarus_port.h src/linux/tartarus_port.cpp
+    src/linux/uinput_output.h src/linux/uinput_output.cpp
+    src/linux/pad_capture_cli.h src/linux/pad_capture_cli.cpp
+    src/linux/pad_observation.cpp)
 target_link_libraries(xkeys_pad_capture PUBLIC xkeys_tartarus_device PRIVATE PkgConfig::LIBEVDEV PkgConfig::LIBUDEV)
 
 add_library(xkeys_session STATIC src/service/session.h src/service/session.cpp)
-target_link_libraries(xkeys_session PUBLIC xkeys_demo xkeys_pad_capture)
+target_link_libraries(xkeys_session PUBLIC xkeys_core xkeys_pad_capture)
 
 add_executable(xkeysd src/service/main.cpp)
 target_link_libraries(xkeysd PRIVATE xkeys_session)
@@ -104,7 +111,7 @@ add_executable(xkeys-output-observer tools/xkeys-output-observer.cpp)
 target_link_libraries(xkeys-output-observer PRIVATE xkeys_pad_capture PkgConfig::LIBUDEV PkgConfig::LIBEVDEV)
 
 add_executable(xkeys_output_test tests/integration/output_test.cpp)
-target_link_libraries(xkeys_output_test PRIVATE xkeys_demo xkeys_pad_capture Qt6::Test)
+target_link_libraries(xkeys_output_test PRIVATE xkeys_core xkeys_pad_capture Qt6::Test)
 add_test(NAME output COMMAND xkeys_output_test)
 set_tests_properties(output PROPERTIES LABELS output TIMEOUT 30)
 
@@ -160,14 +167,14 @@ qt_add_qml_module(xkeys_ui STATIC
         src/ui/service_client.h src/ui/service_client.cpp
     QML_FILES ${demo_qml_files})
 target_include_directories(xkeys_ui PRIVATE "${PROJECT_SOURCE_DIR}/src/ui")
-target_link_libraries(xkeys_ui PUBLIC xkeys_demo xkeys_record_ui Qt6::Quick Qt6::QuickControls2)
+target_link_libraries(xkeys_ui PUBLIC xkeys_core xkeys_record_ui Qt6::Quick Qt6::QuickControls2)
 
 qt_add_executable(xkeys src/ui/main.cpp)
 target_link_libraries(xkeys PRIVATE xkeys_ui xkeys_uiplugin)
 add_dependencies(xkeys xkeysd xkeys-record)
 
 add_executable(xkeys_service_demo_test tests/service/demo_test.cpp)
-target_link_libraries(xkeys_service_demo_test PRIVATE xkeys_demo Qt6::Test)
+target_link_libraries(xkeys_service_demo_test PRIVATE xkeys_core Qt6::Test)
 add_dependencies(xkeys_service_demo_test xkeys)
 add_test(NAME service_demo COMMAND xkeys_service_demo_test)
 set_tests_properties(service_demo PROPERTIES LABELS demo TIMEOUT 30

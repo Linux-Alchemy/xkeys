@@ -120,13 +120,13 @@ bool RecordingSession::busy() const
 
 bool RecordingSession::validDraft(const std::optional<Profile> &profile) const
 {
-    if (m_state != State::Draft || !validTarget() || !profile || m_draftCodes.isEmpty()) {
+    if (m_state != State::Draft || !validTarget() || !profile || m_draftCodes.isEmpty() ||
+        m_target->layer < 1 || m_target->layer > 2 ||
+        !profile->layers.at(static_cast<std::size_t>(m_target->layer - 1))
+             .contains(m_target->control)) {
         return false;
     }
-    auto candidate = *profile;
-    candidate.layers.at(static_cast<std::size_t>(m_target->layer - 1))
-        .insert(m_target->control, {m_draftActionLabel, m_draftCodes});
-    return static_cast<bool>(validateProfile(candidate));
+    return static_cast<bool>(validateBinding({m_draftActionLabel, m_draftCodes}));
 }
 
 bool RecordingSession::canSaveDraft(const std::optional<Profile> &profile) const
@@ -379,11 +379,11 @@ void RecordingSession::finishCapture(const QList<int> &codes)
         return;
     }
 
-    auto profile = *m_targetProfile;
-    profile.layers.at(static_cast<std::size_t>(m_target->layer - 1))
-        .insert(m_target->control, {m_draftActionLabel, codes});
     const auto label = m_context->label(codes);
-    if (codes.isEmpty() || label.isEmpty() || !validateProfile(profile)) {
+    if (codes.isEmpty() || label.isEmpty() || m_target->layer < 1 || m_target->layer > 2 ||
+        !m_targetProfile->layers.at(static_cast<std::size_t>(m_target->layer - 1))
+             .contains(m_target->control) ||
+        !validateBinding({m_draftActionLabel, codes})) {
         discard(State::Error,
                 QStringLiteral("The recorded keys could not be mapped to a shortcut."));
         return;

@@ -51,6 +51,8 @@ struct Snapshot {
     QList<int> ownedKeys;
     OutputBatch output;
     QString reason;
+
+    bool operator==(const Snapshot &) const = default;
 };
 
 enum class EventKind { TestInput, StateChanged, DeviceError, EditSelect };

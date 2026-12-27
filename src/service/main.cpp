@@ -1,146 +1,118 @@
 #include "ipc/endpoint.h"
 #include "ipc/protocol.h"
 #include "linux/evdev_group.h"
-#include "linux/event_io.h"
+#include "linux/pad_capture_cli.h"
+#include "linux/tartarus_port.h"
+#include "linux/uinput_output.h"
 #include "session.h"
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
-#include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
-#include <QLocalServer>
 #include <QLocalSocket>
 #include <QLockFile>
+#include <QSocketNotifier>
 #include <QTextStream>
-#include <QTimer>
 #include <QUuid>
 
-#include <algorithm>
-#include <cstdio>
-#include <string_view>
+#include <array>
+#include <cerrno>
+#include <csignal>
+#include <fcntl.h>
+#include <unistd.h>
+#include <vector>
 
 namespace
 {
-
 using namespace xkeys;
 using namespace xkeys::ipc;
 
-class DemoServer : public QObject
+volatile std::sig_atomic_t shutdownWriteFd = -1;
+
+void handleShutdownSignal(int)
+{
+    const int savedErrno = errno;
+    const int fd = static_cast<int>(shutdownWriteFd);
+    if (fd >= 0) {
+        const char byte = 1;
+        const auto ignored = ::write(fd, &byte, 1);
+        (void)ignored;
+    }
+    errno = savedErrno;
+}
+
+class ShutdownSignalWatcher final : public QObject
 {
   public:
-    DemoServer(const QString &endpoint, const QString &profilesDir) : m_session(profilesDir)
+    explicit ShutdownSignalWatcher(ServiceServer &server, QObject *parent = nullptr)
+        : QObject(parent), m_server(server)
     {
-        m_server.setSocketOptions(QLocalServer::UserAccessOption);
-        m_server.setMaxPendingConnections(maxPeers);
-        connect(&m_server, &QLocalServer::newConnection, this, &DemoServer::acceptPeers);
-        if (!m_server.listen(endpoint)) {
-            m_error = m_server.errorString();
-        }
-    }
-
-    QString error() const { return m_error; }
-
-  private:
-    static constexpr int maxPeers = 16;
-
-    void acceptPeers()
-    {
-        while (m_server.hasPendingConnections()) {
-            QLocalSocket *socket = m_server.nextPendingConnection();
-            if (m_peers >= maxPeers) {
-                socket->abort();
-                socket->deleteLater();
-                continue;
-            }
-
-            ++m_peers;
-            socket->setReadBufferSize(maxFrameBytes + 1);
-            connect(socket, &QLocalSocket::disconnected, this, [this, socket] {
-                m_session.disconnect(*socket);
-                --m_peers;
-                socket->deleteLater();
-            });
-
-            auto *deadline = new QTimer(socket);
-            deadline->setSingleShot(true);
-            connect(deadline, &QTimer::timeout, socket, &QLocalSocket::abort);
-            deadline->start(timeoutMs);
-
-            connect(socket, &QLocalSocket::readyRead, this,
-                    [this, socket, deadline, greeted = false]() mutable {
-                        consume(*socket, *deadline, greeted);
-                    });
-        }
-    }
-
-    void consume(QLocalSocket &socket, QTimer &deadline, bool &greeted)
-    {
-        QJsonObject object;
-        while (socket.state() == QLocalSocket::ConnectedState) {
-            const Frame frame = readFrame(socket, object);
-            if (frame == Frame::Invalid) {
-                socket.abort();
-                return;
-            }
-            if (frame == Frame::Incomplete) {
-                if (socket.bytesAvailable() > 0 && !deadline.isActive()) {
-                    deadline.start(timeoutMs);
-                }
-                return;
-            }
-
-            if (greeted) {
-                deadline.stop();
-            }
-            Request request{};
-            const QString error = parseRequest(object, request);
-            if (request.id.isEmpty()) {
-                socket.abort();
-                return;
-            }
-            if (!error.isEmpty()) {
-                if (!sendFrame(socket, errorReply(request.id, error))) {
-                    socket.abort();
-                }
-                continue;
-            }
-
-            if (request.operation == Operation::Hello) {
-                greeted = true;
-                deadline.stop();
-            }
-            if (!greeted) {
-                if (!sendFrame(socket,
-                               errorReply(request.id, QStringLiteral("Send hello first.")))) {
-                    socket.abort();
-                }
-            } else if (request.operation == Operation::Stop) {
-                stop(socket, request.id);
-                return;
-            } else if (!sendFrame(socket, m_session.handle(socket, request))) {
-                socket.abort();
-            }
-        }
-    }
-
-    void stop(QLocalSocket &socket, const QString &id)
-    {
-        m_server.close();
-        if (!sendFrame(socket, successReply(id))) {
-            QCoreApplication::quit();
+        std::array<int, 2> fds{-1, -1};
+        if (::pipe2(fds.data(), O_NONBLOCK | O_CLOEXEC) != 0) {
             return;
         }
+        m_readFd = fds[0];
+        m_writeFd = fds[1];
+        shutdownWriteFd = m_writeFd;
 
-        connect(&socket, &QLocalSocket::disconnected, qApp, &QCoreApplication::quit);
-        QTimer::singleShot(timeoutMs, qApp, &QCoreApplication::quit);
-        socket.disconnectFromServer();
+        struct sigaction action{};
+        action.sa_handler = handleShutdownSignal;
+        if (sigemptyset(&action.sa_mask) != 0) {
+            cleanup();
+            return;
+        }
+        for (const int sig : {SIGTERM, SIGINT, SIGHUP}) {
+            if (sigaction(sig, &action, nullptr) != 0) {
+                cleanup();
+                return;
+            }
+            m_installedSignals.push_back(sig);
+        }
+
+        m_notifier = new QSocketNotifier(m_readFd, QSocketNotifier::Read, this);
+        connect(m_notifier, &QSocketNotifier::activated, this, [this] {
+            char drain[16];
+            while (::read(m_readFd, drain, sizeof(drain)) > 0) {
+            }
+            m_notifier->setEnabled(false);
+            m_server.shutdown();
+        });
     }
 
-    QString m_error;
-    DemoSession m_session;
-    int m_peers = 0;
-    QLocalServer m_server;
+    ~ShutdownSignalWatcher() override { cleanup(); }
+
+  private:
+    void cleanup()
+    {
+        if (m_notifier) {
+            m_notifier->setEnabled(false);
+            m_notifier->disconnect(this);
+            m_notifier = nullptr;
+        }
+        struct sigaction dfl{};
+        dfl.sa_handler = SIG_DFL;
+        (void)sigemptyset(&dfl.sa_mask);
+        for (const int sig : m_installedSignals) {
+            (void)sigaction(sig, &dfl, nullptr);
+        }
+        m_installedSignals.clear();
+        shutdownWriteFd = -1;
+        if (m_readFd >= 0) {
+            ::close(m_readFd);
+            m_readFd = -1;
+        }
+        if (m_writeFd >= 0) {
+            ::close(m_writeFd);
+            m_writeFd = -1;
+        }
+    }
+
+    ServiceServer &m_server;
+    int m_readFd = -1;
+    int m_writeFd = -1;
+    std::vector<int> m_installedSignals;
+    QSocketNotifier *m_notifier = nullptr;
 };
 
 QString requestStop(const QString &path)
@@ -151,6 +123,10 @@ QString requestStop(const QString &path)
     if (!socket.waitForConnected(timeoutMs)) {
         return QStringLiteral("Cannot connect to the service: %1").arg(socket.errorString());
     }
+    if (!sameUserPeer(socket)) {
+        socket.abort();
+        return QStringLiteral("Refusing to send stop to a service owned by another user.");
+    }
 
     for (const Operation operation : {Operation::Hello, Operation::Stop}) {
         const Request request{QUuid::createUuid().toString(QUuid::WithoutBraces), operation, {}};
@@ -159,140 +135,151 @@ QString requestStop(const QString &path)
         }
         socket.flush();
 
-        QElapsedTimer clock;
-        clock.start();
+        QElapsedTimer timer;
+        timer.start();
         QJsonObject object;
-        while (true) {
+        while (timer.elapsed() < timeoutMs) {
             const Frame frame = readFrame(socket, object);
             if (frame == Frame::Invalid) {
-                return QStringLiteral("Invalid reply from the service.");
+                return QStringLiteral("Received an invalid reply from the service.");
             }
             if (frame == Frame::Object) {
-                ServerEvent ignored{};
-                if (parseEvent(object, ignored)) {
-                    continue;
+                QString error;
+                QJsonObject data;
+                if (!parseReply(object, request, error, data)) {
+                    return QStringLiteral("Received an unexpected reply from the service.");
+                }
+                if (!error.isEmpty()) {
+                    return error;
                 }
                 break;
             }
-
-            const qint64 remaining = timeoutMs - clock.elapsed();
-            if (remaining <= 0 || !socket.waitForReadyRead(static_cast<int>(remaining))) {
-                return QStringLiteral("The service did not acknowledge the request.");
+            const int remaining = static_cast<int>(timeoutMs - timer.elapsed());
+            if (remaining <= 0 || !socket.waitForReadyRead(remaining)) {
+                return QStringLiteral("The service did not acknowledge stop in time.");
             }
-        }
-
-        QString error;
-        QJsonObject data;
-        if (!parseReply(object, request, error, data)) {
-            return QStringLiteral("Invalid reply from the service.");
-        }
-        if (!error.isEmpty()) {
-            return error;
-        }
-        const auto state = data.value(QStringLiteral("state")).toObject();
-        const auto profilesDir = data.value(QStringLiteral("profilesDir")).toString();
-        const bool hasOutputCap = data.contains(QStringLiteral("outputEnabled"));
-        const bool validHelloSize =
-            data.size() == 2 || (data.size() == 3 && hasOutputCap &&
-                                 data.value(QStringLiteral("outputEnabled")).isBool());
-        if ((operation == Operation::Hello &&
-             (!validHelloSize || !snapshotFromJson(state) || !QDir::isAbsolutePath(profilesDir))) ||
-            (operation == Operation::Stop && !data.isEmpty())) {
-            return QStringLiteral("Invalid reply data from the service.");
         }
     }
     return {};
 }
 
-bool validCaptureLabel(const QString &name)
+bool validCaptureLabel(const QString &value)
 {
-    return !name.isEmpty() && name.size() <= 64 && name.front() != u'-' &&
-           std::ranges::all_of(name, [](QChar ch) {
-               return (ch >= u'a' && ch <= u'z') || (ch >= u'A' && ch <= u'Z') ||
-                      (ch >= u'0' && ch <= u'9') || ch == u'-' || ch == u'_';
-           });
+    if (value.isEmpty() || value.size() > 64) {
+        return false;
+    }
+    return std::ranges::all_of(value, [](QChar character) {
+        return (character >= u'a' && character <= u'z') ||
+               (character >= u'A' && character <= u'Z') ||
+               (character >= u'0' && character <= u'9') || character == u'_' || character == u'-';
+    });
 }
 
-int runCaptureMode(int argc, char **argv)
+int parseCaptureRequest(const QStringList &arguments, bool &isWorker, QString &label,
+                        int &durationMs, QTextStream &diagnostic)
 {
-    QTextStream diagnostic(stderr);
-    QStringList args;
-    args.reserve(argc);
-    for (int index = 0; index < argc; ++index) {
-        args.append(QString::fromLocal8Bit(argv[index]));
+    const bool hasCapture = arguments.contains(QStringLiteral("--capture-pad"));
+    const bool hasWorker = arguments.contains(QStringLiteral("--capture-pad-worker"));
+    if (!hasCapture && !hasWorker) {
+        return -1;
     }
-    QCommandLineParser parser;
-    const QCommandLineOption capturePad(QStringLiteral("capture-pad"));
-    const QCommandLineOption captureWorker(QStringLiteral("capture-pad-worker"));
-    const QCommandLineOption label(QStringLiteral("label"), {}, QStringLiteral("name"));
-    const QCommandLineOption seconds(QStringLiteral("seconds"), {}, QStringLiteral("seconds"),
-                                     QStringLiteral("8"));
-    parser.addOptions({capturePad, captureWorker, label, seconds});
-    if (!parser.parse(args) || !parser.positionalArguments().isEmpty() ||
-        (parser.isSet(capturePad) == parser.isSet(captureWorker))) {
-        diagnostic << "Use only --capture-pad --label NAME [--seconds 2..15]." << Qt::endl;
+    if (hasCapture && hasWorker) {
+        diagnostic << "Choose either --capture-pad or --capture-pad-worker." << Qt::endl;
         return 2;
     }
-    const auto name = parser.value(label);
-    bool durationValid = false;
-    const int duration = parser.value(seconds).toInt(&durationValid);
-    if (!validCaptureLabel(name) || !durationValid || duration < 2 || duration > 15) {
-        diagnostic << "Use only --capture-pad --label NAME [--seconds 2..15]." << Qt::endl;
+    isWorker = hasWorker;
+    int seconds = 8;
+    bool seenSeconds = false;
+    for (qsizetype index = 1; index < arguments.size(); ++index) {
+        const QString &arg = arguments[index];
+        if (arg == QStringLiteral("--capture-pad") ||
+            arg == QStringLiteral("--capture-pad-worker")) {
+            continue;
+        }
+        if (arg == QStringLiteral("--label") && index + 1 < arguments.size() && label.isEmpty()) {
+            label = arguments[++index];
+            continue;
+        }
+        if (arg == QStringLiteral("--seconds") && index + 1 < arguments.size() && !seenSeconds) {
+            bool ok = false;
+            seconds = arguments[++index].toInt(&ok);
+            seenSeconds = true;
+            if (!ok || seconds < 2 || seconds > 15) {
+                diagnostic << "--seconds must be an integer between 2 and 15." << Qt::endl;
+                return 2;
+            }
+            continue;
+        }
+        diagnostic << "Unsupported --capture-pad arguments. Use --label NAME [--seconds 2..15]."
+                   << Qt::endl;
         return 2;
     }
-    return parser.isSet(captureWorker) ? xkeys::pad::runWorker(name, duration * 1000)
-                                       : xkeys::pad::capture(name, duration * 1000);
+    if (!validCaptureLabel(label)) {
+        diagnostic << "--label requires 1..64 ASCII letters, digits, '_' or '-'." << Qt::endl;
+        return 2;
+    }
+    durationMs = seconds * 1000;
+    return 0;
 }
-
 } // namespace
 
 int main(int argc, char **argv)
 {
-    const auto hasArg = [argc, argv](std::string_view flag) {
-        return std::any_of(argv + 1, argv + argc,
-                           [flag](const char *value) { return flag == value; });
-    };
-    const bool wantsHelp = hasArg("--help") || hasArg("-h") || hasArg("--help-all");
-    if (!wantsHelp && (hasArg("--capture-pad") || hasArg("--capture-pad-worker"))) {
-        return runCaptureMode(argc, argv);
+    xkeys::linux_input::disableCoreDumps();
+    struct sigaction ignorePipe{};
+    ignorePipe.sa_handler = SIG_IGN;
+    (void)sigemptyset(&ignorePipe.sa_mask);
+    (void)sigaction(SIGPIPE, &ignorePipe, nullptr);
+
+    QStringList rawArguments;
+    rawArguments.reserve(argc);
+    for (int index = 0; index < argc; ++index) {
+        rawArguments.append(QString::fromLocal8Bit(argv[index]));
+    }
+    QTextStream diagnostic(stderr);
+    bool captureWorker = false;
+    QString captureLabel;
+    int captureDurationMs = 0;
+    const int captureParse = parseCaptureRequest(rawArguments, captureWorker, captureLabel,
+                                                 captureDurationMs, diagnostic);
+    if (captureParse > 0) {
+        return captureParse;
+    }
+    if (captureParse == 0) {
+        return captureWorker ? xkeys::pad::runWorker(captureLabel, captureDurationMs)
+                             : xkeys::pad::capture(captureLabel, captureDurationMs);
     }
 
     QCoreApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("xkeysd"));
-    QTextStream diagnostic(stderr);
 
     QCommandLineParser parser;
-    parser.setApplicationDescription(
-        QStringLiteral("xkeys demo service, physical Test service, and explicit pad observation"));
+    parser.setApplicationDescription(QStringLiteral("xkeys profile and remapping service"));
     parser.addHelpOption();
     const QCommandLineOption demo(QStringLiteral("demo"),
-                                  QStringLiteral("Run the synthetic demo."));
-    const QCommandLineOption hardwareTest(
-        QStringLiteral("hardware-test"),
-        QStringLiteral("Run the physical Tartarus Test-only service (no output injection)."));
+                                  QStringLiteral("Run the simulated service with no hardware."));
     const QCommandLineOption live(
         QStringLiteral("live"),
-        QStringLiteral("Run the physical Tartarus service with Test and virtual keyboard output."));
-    const QCommandLineOption stop(QStringLiteral("stop"), QStringLiteral("Stop the service."));
+        QStringLiteral("Run the physical Tartarus service with Test mode, Edit bind-by-feel, and "
+                       "virtual keyboard output."));
+    const QCommandLineOption stop(QStringLiteral("stop"),
+                                  QStringLiteral("Stop the running service."));
     const QCommandLineOption socket(QStringLiteral("socket"),
-                                    QStringLiteral("Use a private absolute socket path."),
+                                    QStringLiteral("Private local socket path."),
                                     QStringLiteral("path"));
     const QCommandLineOption profilesDir(QStringLiteral("profiles-dir"),
-                                         QStringLiteral("Use an absolute profiles directory."),
+                                         QStringLiteral("Profile storage directory."),
                                          QStringLiteral("path"));
     const QCommandLineOption capturePad(
         QStringLiteral("capture-pad"),
-        QStringLiteral("Observe one physical Tartarus control; no output injection."));
-    const QCommandLineOption label(
-        QStringLiteral("label"),
-        QStringLiteral(
-            "Physical control being observed (1-64 letters, digits, underscores or hyphens)."),
-        QStringLiteral("name"));
+        QStringLiteral("Run one bounded raw Tartarus observation sample (requires --label)."));
+    const QCommandLineOption label(QStringLiteral("label"),
+                                   QStringLiteral("Control label for --capture-pad."),
+                                   QStringLiteral("name"));
     const QCommandLineOption seconds(QStringLiteral("seconds"),
-                                     QStringLiteral("Capture duration, 2-15 seconds (default 8)."),
-                                     QStringLiteral("seconds"), QStringLiteral("8"));
-    parser.addOptions(
-        {demo, hardwareTest, live, stop, socket, profilesDir, capturePad, label, seconds});
+                                     QStringLiteral("Capture window in seconds (2-15)."),
+                                     QStringLiteral("seconds"));
+    parser.addOptions({demo, live, stop, socket, profilesDir, capturePad, label, seconds});
     parser.process(app);
 
     if (parser.isSet(label) || parser.isSet(seconds)) {
@@ -301,19 +288,15 @@ int main(int argc, char **argv)
     }
 
     const bool demoMode = parser.isSet(demo);
-    const bool testOnlyMode = parser.isSet(hardwareTest);
     const bool liveMode = parser.isSet(live);
-    const int modeCount =
-        static_cast<int>(demoMode) + static_cast<int>(testOnlyMode) + static_cast<int>(liveMode);
+    const int modeCount = static_cast<int>(demoMode) + static_cast<int>(liveMode);
     if (modeCount != 1 || !parser.positionalArguments().isEmpty()) {
-        diagnostic << "xkeysd requires --demo, --hardware-test, or --live. Use --help for usage."
-                   << Qt::endl;
+        diagnostic << "xkeysd requires --demo or --live. Use --help for usage." << Qt::endl;
         return 2;
     }
 
-    const bool physicalMode = testOnlyMode || liveMode;
-    if (physicalMode && !xkeys::linux_input::isRegularUser()) {
-        diagnostic << "Run the physical service as the normal desktop user." << Qt::endl;
+    if (!xkeys::linux_input::isRegularUser()) {
+        diagnostic << "Run xkeysd as the normal desktop user." << Qt::endl;
         return 2;
     }
 
@@ -322,8 +305,8 @@ int main(int argc, char **argv)
         return 2;
     }
     QString error;
-    const QString endpoint = physicalMode ? serviceEndpoint(parser.value(socket), error)
-                                          : demoEndpoint(parser.value(socket), error);
+    const QString endpoint = liveMode ? serviceEndpoint(parser.value(socket), error)
+                                      : demoEndpoint(parser.value(socket), error);
     if (endpoint.isEmpty()) {
         diagnostic << error << Qt::endl;
         return 2;
@@ -334,8 +317,8 @@ int main(int argc, char **argv)
         return 2;
     }
     const QString storage =
-        physicalMode ? serviceProfilesDir(parser.value(profilesDir), parser.value(socket), error)
-                     : demoProfilesDir(parser.value(profilesDir), parser.value(socket), error);
+        liveMode ? serviceProfilesDir(parser.value(profilesDir), parser.value(socket), error)
+                 : demoProfilesDir(parser.value(profilesDir), parser.value(socket), error);
     if (storage.isEmpty()) {
         diagnostic << error << Qt::endl;
         return 2;
@@ -359,7 +342,7 @@ int main(int argc, char **argv)
     QLockFile lock(lockPath);
     lock.setStaleLockTime(0);
     if (!lock.tryLock(0)) {
-        diagnostic << (physicalMode
+        diagnostic << (liveMode
                            ? "Cannot lock the service socket. A service may already be running."
                            : "Cannot lock the demo socket. A service may already be running.")
                    << Qt::endl;
@@ -370,22 +353,20 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    if (physicalMode) {
-        auto output = liveMode ? xkeys::pad::createLinuxOutputDevice() : nullptr;
-        TestServer server(endpoint, storage, xkeys::pad::createLinuxDevicePort(), sameUserPeer,
-                          std::move(output));
-        if (!server.error().isEmpty()) {
-            diagnostic << server.error() << Qt::endl;
-            return 1;
-        }
-        QObject::connect(&server, &TestServer::stopped, &app, &QCoreApplication::quit);
-        return QCoreApplication::exec();
+    std::unique_ptr<Session> session;
+    if (liveMode) {
+        session = std::make_unique<LiveSession>(storage, xkeys::pad::createLinuxDevicePort(),
+                                                xkeys::pad::createLinuxOutputDevice());
+    } else {
+        session = std::make_unique<DemoSession>(storage);
     }
 
-    DemoServer server(endpoint, storage);
+    ServiceServer server(endpoint, std::move(session), sameUserPeer);
     if (!server.error().isEmpty()) {
         diagnostic << server.error() << Qt::endl;
         return 1;
     }
+    ShutdownSignalWatcher shutdownWatcher(server);
+    QObject::connect(&server, &ServiceServer::stopped, &app, &QCoreApplication::quit);
     return QCoreApplication::exec();
 }

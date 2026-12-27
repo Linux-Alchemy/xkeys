@@ -218,7 +218,7 @@ class ProfileActivationTest : public QObject
         auto *port = portPtr.get();
         auto outPtr = std::make_unique<FakeOutputDevice>();
         auto *out = outPtr.get();
-        TestSession session(profilesDir, std::move(portPtr), std::move(outPtr));
+        LiveSession session(profilesDir, std::move(portPtr), std::move(outPtr));
 
         // 1. Test mode never opens OutputDevice.
         QVERIFY(session.enterTest(alpha.id, alpha.revision));
@@ -384,8 +384,8 @@ class ProfileActivationTest : public QObject
         auto *port = portPtr.get();
         auto outPtr = std::make_unique<FakeOutputDevice>();
         auto *out = outPtr.get();
-        TestServer server(socketPath, profilesDir, std::move(portPtr), sameUserPeer,
-                          std::move(outPtr));
+        ServiceServer server(socketPath, profilesDir, std::move(portPtr), sameUserPeer,
+                             std::move(outPtr));
         QVERIFY2(server.error().isEmpty(), qPrintable(server.error()));
 
         QLocalSocket editor1;
@@ -590,8 +590,8 @@ class ProfileActivationTest : public QObject
         auto *port = portPtr.get();
         auto outPtr = std::make_unique<FakeOutputDevice>();
         auto *out = outPtr.get();
-        TestServer server(socketPath, profilesDir, std::move(portPtr), sameUserPeer,
-                          std::move(outPtr));
+        ServiceServer server(socketPath, profilesDir, std::move(portPtr), sameUserPeer,
+                             std::move(outPtr));
         QVERIFY2(server.error().isEmpty(), qPrintable(server.error()));
 
         QLocalSocket client;

@@ -12,6 +12,7 @@
 #include <barrier>
 #include <future>
 #include <linux/input-event-codes.h>
+#include <sys/stat.h>
 
 namespace
 {
@@ -39,7 +40,8 @@ QByteArray readFile(const QString &path)
 bool writeFile(const QString &path, const QByteArray &bytes)
 {
     QFile file(path);
-    return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.flush();
+    return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.flush() &&
+           file.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
 }
 
 bool writeProfile(const QString &path, const Profile &profile)
@@ -104,6 +106,7 @@ class ProfileTest : public QObject
     void failedWritesPreserveReadableBytes();
     void rejectsMalformedAndOversizedFiles();
     void enforcesProfileAndRevisionLimits();
+    void enforcesPermissionsAndRejectsFifoAndSharedRoot();
 };
 
 void ProfileTest::bothLayersStartBlank()
@@ -475,6 +478,49 @@ void ProfileTest::enforcesProfileAndRevisionLimits()
     extra.revision = 1;
     QVERIFY(writeProfile(profilePath(temp.path(), secondId), extra));
     expectError(store.list(), ErrorCode::Invalid);
+}
+
+void ProfileTest::enforcesPermissionsAndRejectsFifoAndSharedRoot()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString nestedParent = temp.filePath(QStringLiteral("nested"));
+    const QString nested = QDir(nestedParent).filePath(QStringLiteral("xkeys/private-profiles"));
+    ProfileStore store(nested);
+
+    // Lightweight identity and binding validators match full profile checks.
+    QVERIFY(validateProfileIdentity(defaultDeviceId(), firstId, QStringLiteral("Valid"), 1));
+    QVERIFY(
+        !validateProfileIdentity(defaultDeviceId(), QStringLiteral("bad"), QStringLiteral("x"), 1));
+    QVERIFY(validateBinding({QStringLiteral("Action"), {KEY_LEFTCTRL, KEY_E}}));
+    QVERIFY(!validateBinding({QStringLiteral("Blank with label"), {}}));
+
+    // Every newly created directory level is 0700 and saved profile files are 0600.
+    const auto profile = makeBlankProfile(firstId, QStringLiteral("Private"));
+    QVERIFY(store.save(profile, 0));
+    for (const QString &dirPath :
+         {nestedParent, QDir(nestedParent).filePath(QStringLiteral("xkeys")), nested}) {
+        struct stat dirStat{};
+        QCOMPARE(::lstat(QFile::encodeName(dirPath).constData(), &dirStat), 0);
+        QCOMPARE(dirStat.st_mode & 0777, mode_t{0700});
+    }
+    struct stat fileStat{};
+    QCOMPARE(::lstat(QFile::encodeName(profilePath(nested, firstId)).constData(), &fileStat), 0);
+    QCOMPARE(fileStat.st_mode & 0777, mode_t{0600});
+
+    // A FIFO at a profile path must fail non-blocking as Invalid rather than hanging.
+    const QString fifoPath = profilePath(nested, secondId);
+    QCOMPARE(::mkfifo(QFile::encodeName(fifoPath).constData(), 0600), 0);
+    expectError(store.load(secondId), ErrorCode::Invalid);
+    QVERIFY(QFile::remove(fifoPath));
+
+    // A world-writable profile root must be rejected.
+    {
+        RestorePermissions guard(nested);
+        QCOMPARE(::chmod(QFile::encodeName(nested).constData(), 0777), 0);
+        expectError(store.load(firstId), ErrorCode::Invalid);
+        expectError(store.list(), ErrorCode::Invalid);
+    }
 }
 
 QTEST_GUILESS_MAIN(ProfileTest)

@@ -108,6 +108,7 @@ class HyprlandContextTest : public QObject
     void requiresAcknowledgementWhenTranslationUncertain_data();
     void requiresAcknowledgementWhenTranslationUncertain();
     void rejectsCustomGlobalKeymap();
+    void rejectsTraversalInXkbRules();
 };
 
 void HyprlandContextTest::formatsActiveLayoutGroup_data()
@@ -312,6 +313,40 @@ void HyprlandContextTest::rejectsCustomGlobalKeymap()
     QVERIFY(!prepared.first().at(0).toBool());
     QVERIFY(prepared.first().at(1).toString().contains(QStringLiteral("custom Hyprland keymap")));
     QVERIFY(context->label({KEY_F9}).isEmpty());
+}
+
+void HyprlandContextTest::rejectsTraversalInXkbRules()
+{
+    for (const QString &badRule :
+         {QStringLiteral("../../etc/passwd"), QStringLiteral("custom-rule")}) {
+        auto bad = keyboard(QStringLiteral("us"), 0);
+        bad.insert(QStringLiteral("rules"), badRule);
+        const QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto path =
+            fixture(dir, {bad}, QByteArray("[]"), globalOptions(keyboard(QStringLiteral("us"), 0)));
+        QVERIFY(!path.isEmpty());
+        const auto context = xkeys::makeShortcutContext(path);
+        QSignalSpy prepared(context.get(), &xkeys::ShortcutContext::prepared);
+        context->refresh(selection());
+        QTRY_COMPARE_WITH_TIMEOUT(prepared.count(), 1, 2000);
+        QVERIFY(!prepared.first().at(0).toBool());
+        QVERIFY(context->label({KEY_F9}).isEmpty());
+    }
+
+    // Standard inline XKB variant syntax such as us(intl) with allowlisted rules remains valid.
+    auto inlineVariant = keyboard(QStringLiteral("us(intl)"), 0);
+    inlineVariant.insert(QStringLiteral("rules"), QStringLiteral("evdev"));
+    const QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto path = fixture(dir, {inlineVariant}, QByteArray("[]"), globalOptions(inlineVariant));
+    QVERIFY(!path.isEmpty());
+    const auto context = xkeys::makeShortcutContext(path);
+    QSignalSpy prepared(context.get(), &xkeys::ShortcutContext::prepared);
+    context->refresh(selection());
+    QTRY_COMPARE_WITH_TIMEOUT(prepared.count(), 1, 2000);
+    QVERIFY(prepared.first().at(0).toBool());
+    QCOMPARE(context->label({KEY_F9}), QStringLiteral("F9"));
 }
 
 QTEST_GUILESS_MAIN(HyprlandContextTest)

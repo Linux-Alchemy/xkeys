@@ -1,5 +1,6 @@
 #include "capture_backend.h"
 
+#include "linux/evdev_group.h"
 #include "linux/keyboard_inventory.h"
 
 #include <QCoreApplication>
@@ -11,9 +12,6 @@
 #include <QProcess>
 #include <QSet>
 #include <QTimer>
-
-#include <linux/input-event-codes.h>
-#include <unistd.h>
 
 namespace xkeys
 {
@@ -35,8 +33,7 @@ std::optional<QList<int>> parseCodes(const QJsonValue &value)
     QList<int> codes;
     for (const auto item : array) {
         const int code = item.toInt(-1);
-        if (code <= KEY_RESERVED || code >= BTN_MISC || code == KEY_UNKNOWN ||
-            seen.contains(code)) {
+        if (!isSupportedKeyCode(code) || seen.contains(code)) {
             return std::nullopt;
         }
         seen.insert(code);
@@ -305,11 +302,11 @@ std::unique_ptr<CaptureBackend> makeCaptureBackend(bool enabled)
 {
     QString reason;
     if (!enabled) {
-        reason = QStringLiteral("Launch with --demo --recording to enable keyboard recording.");
+        reason = QStringLiteral("Keyboard recording is disabled for this launch.");
     } else if (!QGuiApplication::platformName().startsWith(QStringLiteral("wayland")) ||
                qEnvironmentVariableIsEmpty("HYPRLAND_INSTANCE_SIGNATURE")) {
         reason = QStringLiteral("Keyboard recording requires a Hyprland Wayland session.");
-    } else if (geteuid() == 0) {
+    } else if (!linux_input::isRegularUser()) {
         reason = QStringLiteral("Run keyboard recording as your signed-in desktop user.");
     }
 

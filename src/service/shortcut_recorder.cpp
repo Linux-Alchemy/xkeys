@@ -1,29 +1,9 @@
 #include "shortcut_recorder.h"
 
 #include <algorithm>
-#include <linux/input-event-codes.h>
 
 namespace xkeys
 {
-namespace
-{
-bool isModifier(int code)
-{
-    switch (code) {
-    case KEY_LEFTCTRL:
-    case KEY_RIGHTCTRL:
-    case KEY_LEFTALT:
-    case KEY_RIGHTALT:
-    case KEY_LEFTSHIFT:
-    case KEY_RIGHTSHIFT:
-    case KEY_LEFTMETA:
-    case KEY_RIGHTMETA:
-        return true;
-    default:
-        return false;
-    }
-}
-} // namespace
 
 Result<void> Recorder::begin(const KeyboardSelection &keyboard)
 {
@@ -49,7 +29,7 @@ CaptureUpdate Recorder::consume(const RawEvent &event)
     if (event.source < 0 || event.source >= m_held.size()) {
         return reject(QStringLiteral("The keyboard event came from an unknown interface."));
     }
-    if (event.code <= KEY_RESERVED || event.code >= BTN_MISC || event.code == KEY_UNKNOWN) {
+    if (!isSupportedKeyCode(event.code)) {
         return reject(QStringLiteral("This key is not supported for shortcuts."));
     }
     if (event.value < 0 || event.value > 2) {
@@ -70,8 +50,8 @@ CaptureUpdate Recorder::consume(const RawEvent &event)
             if (m_update.chord.size() == 16) {
                 return reject(QStringLiteral("A shortcut can contain at most 16 keys."));
             }
-            if (isModifier(event.code)) {
-                const auto firstKey = std::ranges::find_if_not(m_update.chord, isModifier);
+            if (isModifierKey(event.code)) {
+                const auto firstKey = std::ranges::find_if_not(m_update.chord, isModifierKey);
                 m_update.chord.insert(firstKey, event.code);
             } else {
                 m_update.chord.append(event.code);

@@ -18,13 +18,33 @@ namespace xkeys::ipc
 
 namespace
 {
+bool hasSafeAncestors(const QString &path)
+{
+    QDir dir(path);
+    while (dir.cdUp()) {
+        const QByteArray encoded = QFile::encodeName(dir.absolutePath());
+        struct stat metadata{};
+        if (::lstat(encoded.constData(), &metadata) != 0 || !S_ISDIR(metadata.st_mode)) {
+            return false;
+        }
+        const bool writableByOthers = (metadata.st_mode & (S_IWGRP | S_IWOTH)) != 0;
+        if (writableByOthers && (metadata.st_mode & S_ISVTX) == 0) {
+            return false;
+        }
+        if (dir.isRoot()) {
+            break;
+        }
+    }
+    return true;
+}
+
 bool isPrivateDirectory(const QString &path)
 {
     const QFileInfo info(path);
     constexpr auto sharedPermissions = QFile::ReadGroup | QFile::WriteGroup | QFile::ExeGroup |
                                        QFile::ReadOther | QFile::WriteOther | QFile::ExeOther;
     return info.isDir() && info.canonicalFilePath() == path && info.ownerId() == geteuid() &&
-           !(info.permissions() & sharedPermissions);
+           !(info.permissions() & sharedPermissions) && hasSafeAncestors(path);
 }
 
 QString resolveEndpoint(const QString &overridePath, const QString &subdir, const QString &label,

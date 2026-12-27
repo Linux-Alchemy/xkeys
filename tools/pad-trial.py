@@ -30,19 +30,30 @@ STEPS = [(f"key{number:02}", f"Press and release numbered button {number:02} onc
 ]
 
 
+def terminate_child_group(process):
+    """Terminate the detached capture process group promptly."""
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        process.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            return
+        process.wait()
+
+
 def capture(command, destination):
     """Leave the worker time to drain on cancellation; watchdog covers stalls."""
     with destination.open("xb") as output:
         process = subprocess.Popen(command, stdout=output, start_new_session=True)
         try:
             return process.wait(timeout=16)
-        except (KeyboardInterrupt, subprocess.TimeoutExpired):
-            process.send_signal(signal.SIGTERM)
-            try:
-                process.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
+        except (KeyboardInterrupt, SystemExit, subprocess.TimeoutExpired):
+            terminate_child_group(process)
             raise
         finally:
             # Input typed during a sample belongs to that sample, never to the
@@ -122,12 +133,21 @@ def main():
         print("Capture stopped. Restore the pad's prior remapper state when the session ends.")
 
 
+def handle_sigterm(_signum, _frame):
+    raise SystemExit(143)
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, handle_sigterm)
     try:
         raise SystemExit(main())
     except (KeyboardInterrupt, EOFError):
         print("\nTrial cancelled. Release all pad controls.")
         raise SystemExit(130)
+    except SystemExit as exit_signal:
+        if exit_signal.code == 143:
+            print("\nTrial terminated. Release all pad controls.")
+        raise
     except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as error:
         print(f"Trial stopped: {error}", file=sys.stderr)
         raise SystemExit(1)

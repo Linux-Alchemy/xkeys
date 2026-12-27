@@ -1,7 +1,7 @@
 # ADR 0003 — Latched chords and shared key ownership
 
-- **Status** Implemented for simulation, pending hands-on review
-- **Date** 2026-11-08
+- **Status:** Accepted (simulation and physical hardware hands-on accepted across Phases 2–4)
+- **Date:** 2026-11-08
 
 ## Context
 

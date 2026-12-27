@@ -1,6 +1,6 @@
 #include "core/profile_store.h"
 #include "core/remapper.h"
-#include "linux/event_io.h"
+#include "linux/uinput_output.h"
 
 #include <QtTest>
 
