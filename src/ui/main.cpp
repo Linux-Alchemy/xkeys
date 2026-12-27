@@ -1,10 +1,12 @@
 #include "controller.h"
 
 #include "ipc/endpoint.h"
+#include "theme.h"
 
 #include <QCommandLineParser>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
+#include <QQuickStyle>
 #include <QTextStream>
 
 #include <algorithm>
@@ -83,12 +85,17 @@ int main(int argc, char **argv)
 
     QGuiApplication::setDesktopFileName(liveMode ? QStringLiteral("xkeys")
                                                  : QStringLiteral("xkeys-demo"));
+    QQuickStyle::setStyle(QStringLiteral("Material"));
+
+    auto theme = xkeys::Theme::createHostTheme();
+    theme->watch();
 
     const bool enableRecording = liveMode || parser.isSet(recording);
     xkeys::Controller controller(xkeys::makeCaptureBackend(enableRecording),
                                  xkeys::makeShortcutContext());
     QQmlApplicationEngine engine;
-    engine.setInitialProperties({{QStringLiteral("controller"), QVariant::fromValue(&controller)}});
+    engine.setInitialProperties({{QStringLiteral("controller"), QVariant::fromValue(&controller)},
+                                 {QStringLiteral("theme"), QVariant::fromValue(theme.get())}});
     engine.loadFromModule(QStringLiteral("XKeys"), QStringLiteral("Main"));
     if (engine.rootObjects().isEmpty()) {
         return 1;

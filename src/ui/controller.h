@@ -27,10 +27,12 @@ class Controller : public QObject
     Q_PROPERTY(bool pending READ pending NOTIFY pendingChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY connectionChanged)
     Q_PROPERTY(QString errorText READ errorText NOTIFY errorChanged)
+    Q_PROPERTY(QString visibleErrorText READ visibleErrorText NOTIFY errorChanged)
     Q_PROPERTY(QString modeReason READ modeReason NOTIFY simulationChanged)
     Q_PROPERTY(QString selectedControl READ selectedControl NOTIFY resolutionChanged)
     Q_PROPERTY(bool selectedIsLayerControl READ selectedIsLayerControl NOTIFY resolutionChanged)
     Q_PROPERTY(QString bindingLabel READ bindingLabel NOTIFY resolutionChanged)
+    Q_PROPERTY(QString actionLabel READ actionLabel NOTIFY resolutionChanged)
     Q_PROPERTY(int selectedLayer READ selectedLayer NOTIFY resolutionChanged)
     Q_PROPERTY(bool blank READ blank NOTIFY resolutionChanged)
     Q_PROPERTY(QVariantList controls READ controls CONSTANT)
@@ -65,6 +67,7 @@ class Controller : public QObject
     Q_PROPERTY(QString conflictCheckNote READ conflictCheckNote NOTIFY recordingChanged)
     Q_PROPERTY(bool conflictAcknowledged READ conflictAcknowledged NOTIFY recordingChanged)
     Q_PROPERTY(QVariantMap controlLabels READ controlLabels NOTIFY controlLabelsChanged)
+    Q_PROPERTY(QVariantMap controlActionLabels READ controlActionLabels NOTIFY controlLabelsChanged)
     Q_PROPERTY(QString draftActionLabel READ draftActionLabel WRITE setDraftActionLabel NOTIFY
                    recordingChanged)
     Q_PROPERTY(int recordingRemainingSeconds READ recordingRemainingSeconds NOTIFY recordingChanged)
@@ -82,10 +85,12 @@ class Controller : public QObject
     bool pending() const;
     QString statusText() const;
     QString errorText() const;
+    QString visibleErrorText() const;
     QString modeReason() const;
     QString selectedControl() const;
     bool selectedIsLayerControl() const;
     QString bindingLabel() const;
+    QString actionLabel() const;
     int selectedLayer() const;
     bool blank() const;
     QVariantList controls() const;
@@ -119,6 +124,7 @@ class Controller : public QObject
     QString conflictCheckNote() const;
     bool conflictAcknowledged() const;
     QVariantMap controlLabels() const;
+    QVariantMap controlActionLabels() const;
     QString draftActionLabel() const;
     void setDraftActionLabel(const QString &label);
     int recordingRemainingSeconds() const;

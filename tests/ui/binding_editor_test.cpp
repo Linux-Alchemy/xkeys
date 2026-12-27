@@ -5,6 +5,7 @@
 #include "src/ui/capture_backend.h"
 #include "src/ui/controller.h"
 #include "src/ui/hyprland_context.h"
+#include "src/ui/theme.h"
 
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
@@ -192,6 +193,7 @@ class BindingEditorParityTest : public QObject
         auto *capture = capturePtr.get();
         QStringList warnings;
         {
+            Theme theme;
             Controller controller(std::move(capturePtr), std::make_unique<FakeEditorContext>());
             QQmlApplicationEngine engine;
             connect(&engine, &QQmlApplicationEngine::warnings, this,
@@ -201,7 +203,8 @@ class BindingEditorParityTest : public QObject
                         }
                     });
             engine.setInitialProperties(
-                {{QStringLiteral("controller"), QVariant::fromValue(&controller)}});
+                {{QStringLiteral("controller"), QVariant::fromValue(&controller)},
+                 {QStringLiteral("theme"), QVariant::fromValue(&theme)}});
             engine.loadFromModule(QStringLiteral("XKeys"), QStringLiteral("Main"));
             QVERIFY(!engine.rootObjects().isEmpty());
             controller.setWindowActive(true);

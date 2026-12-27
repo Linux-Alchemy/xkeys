@@ -25,6 +25,7 @@ class ShortcutContext : public QObject
     void prepared(bool ok, const QString &reason);
 };
 
+QString resolveTrustedHyprctl();
 std::unique_ptr<ShortcutContext> makeShortcutContext();
 std::unique_ptr<ShortcutContext> makeShortcutContext(const QString &hyprctlPath);
 

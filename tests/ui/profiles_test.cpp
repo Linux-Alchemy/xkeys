@@ -2,6 +2,7 @@
 #include "src/ipc/endpoint.h"
 #include "src/service/session.h"
 #include "src/ui/controller.h"
+#include "src/ui/theme.h"
 
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
@@ -97,6 +98,7 @@ class UiProfilesActivationTest : public QObject
 
         QStringList warnings;
         {
+            Theme theme;
             Controller controller;
             QQmlApplicationEngine engine;
             connect(&engine, &QQmlApplicationEngine::warnings, this,
@@ -106,7 +108,8 @@ class UiProfilesActivationTest : public QObject
                         }
                     });
             engine.setInitialProperties(
-                {{QStringLiteral("controller"), QVariant::fromValue(&controller)}});
+                {{QStringLiteral("controller"), QVariant::fromValue(&controller)},
+                 {QStringLiteral("theme"), QVariant::fromValue(&theme)}});
             engine.loadFromModule(QStringLiteral("XKeys"), QStringLiteral("Main"));
             QVERIFY(!engine.rootObjects().isEmpty());
             auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());

@@ -3,6 +3,7 @@
 #include "src/ui/capture_backend.h"
 #include "src/ui/controller.h"
 #include "src/ui/hyprland_context.h"
+#include "src/ui/theme.h"
 
 #include <QGuiApplication>
 #include <QImage>
@@ -185,6 +186,7 @@ class RecordingUiTest : public QObject
     QString socketPath_;
     QString profilePath_;
     QProcess service_;
+    std::unique_ptr<Theme> theme_;
     std::unique_ptr<Controller> controller_;
     std::unique_ptr<QQmlApplicationEngine> engine_;
     FakeCaptureBackend *capture_ = nullptr;
@@ -216,6 +218,7 @@ void RecordingUiTest::init()
     auto context = std::make_unique<FakeShortcutContext>();
     capture_ = capture.get();
     context_ = context.get();
+    theme_ = std::make_unique<Theme>();
     controller_ = std::make_unique<Controller>(std::move(capture), std::move(context));
 
     engine_ = std::make_unique<QQmlApplicationEngine>();
@@ -224,7 +227,8 @@ void RecordingUiTest::init()
             warnings_.append(error.toString());
     });
     engine_->setInitialProperties(
-        {{QStringLiteral("controller"), QVariant::fromValue(controller_.get())}});
+        {{QStringLiteral("controller"), QVariant::fromValue(controller_.get())},
+         {QStringLiteral("theme"), QVariant::fromValue(theme_.get())}});
     engine_->loadFromModule("XKeys", "Main");
     QVERIFY(!engine_->rootObjects().isEmpty());
     window_ = qobject_cast<QQuickWindow *>(engine_->rootObjects().first());
@@ -269,6 +273,7 @@ void RecordingUiTest::cleanup()
     engine_.reset();
     window_ = nullptr;
     controller_.reset();
+    theme_.reset();
     capture_ = nullptr;
     context_ = nullptr;
     QByteArray stopError;

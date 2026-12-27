@@ -1,5 +1,6 @@
 #include "src/core/profile_store.h"
 #include "src/ui/controller.h"
+#include "src/ui/theme.h"
 
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -46,6 +47,7 @@ class UiDemoTest : public QObject
     std::unique_ptr<QTemporaryDir> directory_;
     QString socketPath_;
     QProcess service_;
+    std::unique_ptr<xkeys::Theme> theme_;
     std::unique_ptr<xkeys::Controller> controller_;
     std::unique_ptr<QQmlApplicationEngine> engine_;
     QQuickWindow *window_ = nullptr;
@@ -93,6 +95,7 @@ void UiDemoTest::cleanup()
     engine_.reset();
     window_ = nullptr;
     controller_.reset();
+    theme_.reset();
     QByteArray stopError;
     if (service_.state() != QProcess::NotRunning && !service_.waitForFinished(100)) {
         QProcess stop;
@@ -122,6 +125,7 @@ void UiDemoTest::cleanup()
 
 void UiDemoTest::openEditor()
 {
+    theme_ = std::make_unique<xkeys::Theme>();
     controller_ = std::make_unique<xkeys::Controller>();
     engine_ = std::make_unique<QQmlApplicationEngine>();
     connect(engine_.get(), &QQmlEngine::warnings, this, [this](const QList<QQmlError> &errors) {
@@ -129,7 +133,8 @@ void UiDemoTest::openEditor()
             warnings_.append(error.toString());
     });
     engine_->setInitialProperties(
-        {{QStringLiteral("controller"), QVariant::fromValue(controller_.get())}});
+        {{QStringLiteral("controller"), QVariant::fromValue(controller_.get())},
+         {QStringLiteral("theme"), QVariant::fromValue(theme_.get())}});
     engine_->loadFromModule("XKeys", "Main");
     if (!engine_->rootObjects().isEmpty())
         window_ = qobject_cast<QQuickWindow *>(engine_->rootObjects().first());
@@ -378,6 +383,7 @@ void UiDemoTest::editorClosurePreservesSessionAndRestartRequiresActivation()
     engine_.reset();
     window_ = nullptr;
     controller_.reset();
+    theme_.reset();
     QTest::qWait(100);
     QCOMPARE(service_.state(), QProcess::Running);
     openEditor();

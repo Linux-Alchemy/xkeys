@@ -165,6 +165,7 @@ qt_add_qml_module(xkeys_ui STATIC
         src/ui/controller.h src/ui/controller.cpp
         src/ui/recording_session.h src/ui/recording_session.cpp
         src/ui/service_client.h src/ui/service_client.cpp
+        src/ui/theme.h src/ui/theme.cpp
     QML_FILES ${demo_qml_files})
 target_include_directories(xkeys_ui PRIVATE "${PROJECT_SOURCE_DIR}/src/ui")
 target_link_libraries(xkeys_ui PUBLIC xkeys_core xkeys_record_ui Qt6::Quick Qt6::QuickControls2)
@@ -213,7 +214,20 @@ target_link_libraries(xkeys_ui_binding_editor_test PRIVATE xkeys_ui xkeys_uiplug
 add_test(NAME ui_binding_editor COMMAND xkeys_ui_binding_editor_test)
 set_tests_properties(ui_binding_editor PROPERTIES LABELS editor)
 
-set_tests_properties(ui_demo ui_recording ui_test_mode ui_profiles ui_binding_editor PROPERTIES TIMEOUT 30
+qt_add_executable(xkeys_theme_test tests/ui/theme_test.cpp)
+target_include_directories(xkeys_theme_test PRIVATE "${PROJECT_SOURCE_DIR}")
+target_link_libraries(xkeys_theme_test PRIVATE xkeys_ui xkeys_uiplugin Qt6::Test)
+add_test(NAME theme COMMAND xkeys_theme_test)
+set_tests_properties(theme PROPERTIES LABELS theme TIMEOUT 30
+    ENVIRONMENT_MODIFICATION "__GLX_VENDOR_LIBRARY_NAME=unset:")
+
+qt_add_executable(xkeys_layout_test tests/ui/layout_test.cpp)
+target_include_directories(xkeys_layout_test PRIVATE "${PROJECT_SOURCE_DIR}")
+target_link_libraries(xkeys_layout_test PRIVATE xkeys_ui xkeys_uiplugin xkeys_session Qt6::Test)
+add_test(NAME layout COMMAND xkeys_layout_test)
+set_tests_properties(layout PROPERTIES LABELS "theme;layout")
+
+set_tests_properties(ui_demo ui_recording ui_test_mode ui_profiles ui_binding_editor layout PROPERTIES TIMEOUT 30
     ENVIRONMENT
         "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORMTHEME=;QT_QUICK_BACKEND=software;QT_FORCE_STDERR_LOGGING=1"
     ENVIRONMENT_MODIFICATION
