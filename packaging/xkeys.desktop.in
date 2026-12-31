@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=xkeys
+Comment=Bind keyboard shortcuts to a Razer Tartarus V2
+Exec="@XKEYS_INSTALLED_BINDIR@/xkeys"
+StartupWMClass=xkeys
+Terminal=false
+Categories=Utility;Settings;

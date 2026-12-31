@@ -4,6 +4,7 @@
 #include "core/remapper.h"
 #include "ipc/endpoint.h"
 #include "ipc/protocol.h"
+#include "linux/sleep_monitor.h"
 #include "linux/tartarus_port.h"
 #include "linux/uinput_output.h"
 
@@ -71,7 +72,9 @@ class LiveSession final : public Session
 
   public:
     LiveSession(const QString &profilesDir, std::unique_ptr<pad::DevicePort> port,
-                std::unique_ptr<pad::OutputDevice> output = nullptr, QObject *parent = nullptr);
+                std::unique_ptr<pad::OutputDevice> output = nullptr,
+                std::unique_ptr<pad::SleepMonitor> sleepMonitor = nullptr,
+                QString initialReason = {}, QObject *parent = nullptr);
     ~LiveSession() override;
 
     QJsonObject handle(const QLocalSocket &peer, const ipc::Request &request) override;
@@ -80,6 +83,7 @@ class LiveSession final : public Session
     Result<void> activate(const ProfileId &profileId, Revision expected);
     Result<void> enterTest(const ProfileId &profileId, Revision expected);
     Result<void> resumeTest();
+    Result<void> recover();
     Result<void> deactivate();
     ipc::Snapshot snapshot() const override;
     const QLocalSocket *owner() const override { return m_owner; }
@@ -100,16 +104,20 @@ class LiveSession final : public Session
                                   const OutputBatch &failedBatch);
     void onControlEvent(const ControlEvent &event);
     void onDecodeError(const QString &reason);
+    void onSyncDropped(const QString &reason);
     void onDeviceLost(const QString &reason);
+    void onPrepareForSleep(bool sleeping);
     void emitStateChanged();
 
     QString m_profilesDir;
     ProfileStore m_store;
     std::unique_ptr<pad::DevicePort> m_port;
     std::unique_ptr<pad::OutputDevice> m_output;
+    std::unique_ptr<pad::SleepMonitor> m_sleepMonitor;
     Remapper m_remapper;
     std::optional<Profile> m_activeProfile;
     ipc::Mode m_activeIntent = ipc::Mode::Inactive;
+    bool m_suspended = false;
     ipc::Snapshot m_state;
     const QLocalSocket *m_owner = nullptr;
 };

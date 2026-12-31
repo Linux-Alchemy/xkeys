@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(xkeys LANGUAGES CXX)
+project(xkeys VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -24,7 +24,7 @@ if(XKEYS_ENABLE_SANITIZERS)
     add_link_options(-fsanitize=address,undefined)
 endif()
 
-find_package(Qt6 6.12 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 Test)
+find_package(Qt6 6.12 REQUIRED COMPONENTS Core DBus Gui Network Qml Quick QuickControls2 Test)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(LIBUDEV REQUIRED IMPORTED_TARGET libudev)
 pkg_check_modules(LIBEVDEV REQUIRED IMPORTED_TARGET libevdev)
@@ -76,17 +76,20 @@ add_library(xkeys_tartarus_device STATIC src/linux/tartarus_device.cpp)
 target_link_libraries(xkeys_tartarus_device PUBLIC xkeys_linux_input PRIVATE PkgConfig::LIBUDEV)
 
 add_library(xkeys_pad_capture STATIC
+    src/linux/sleep_monitor.h src/linux/sleep_monitor.cpp
     src/linux/tartarus_port.h src/linux/tartarus_port.cpp
     src/linux/uinput_output.h src/linux/uinput_output.cpp
     src/linux/pad_capture_cli.h src/linux/pad_capture_cli.cpp
     src/linux/pad_observation.cpp)
-target_link_libraries(xkeys_pad_capture PUBLIC xkeys_tartarus_device PRIVATE PkgConfig::LIBEVDEV PkgConfig::LIBUDEV)
+target_link_libraries(xkeys_pad_capture PUBLIC xkeys_tartarus_device
+    PRIVATE Qt6::DBus PkgConfig::LIBEVDEV PkgConfig::LIBUDEV)
 
 add_library(xkeys_session STATIC src/service/session.h src/service/session.cpp)
 target_link_libraries(xkeys_session PUBLIC xkeys_core xkeys_pad_capture)
 
 add_executable(xkeysd src/service/main.cpp)
 target_link_libraries(xkeysd PRIVATE xkeys_session)
+target_compile_definitions(xkeysd PRIVATE XKEYS_VERSION="${PROJECT_VERSION}")
 
 add_executable(xkeys_pad_capture_test tests/service/pad_capture_test.cpp)
 target_link_libraries(xkeys_pad_capture_test PRIVATE xkeys_pad_capture Qt6::Test)
@@ -172,6 +175,7 @@ target_link_libraries(xkeys_ui PUBLIC xkeys_core xkeys_record_ui Qt6::Quick Qt6:
 
 qt_add_executable(xkeys src/ui/main.cpp)
 target_link_libraries(xkeys PRIVATE xkeys_ui xkeys_uiplugin)
+target_compile_definitions(xkeys PRIVATE XKEYS_VERSION="${PROJECT_VERSION}")
 add_dependencies(xkeys xkeysd xkeys-record)
 
 add_executable(xkeys_service_demo_test tests/service/demo_test.cpp)
@@ -227,10 +231,36 @@ target_link_libraries(xkeys_layout_test PRIVATE xkeys_ui xkeys_uiplugin xkeys_se
 add_test(NAME layout COMMAND xkeys_layout_test)
 set_tests_properties(layout PROPERTIES LABELS "theme;layout")
 
-set_tests_properties(ui_demo ui_recording ui_test_mode ui_profiles ui_binding_editor layout PROPERTIES TIMEOUT 30
+qt_add_executable(xkeys_recovery_test tests/integration/recovery_test.cpp)
+target_include_directories(xkeys_recovery_test PRIVATE "${PROJECT_SOURCE_DIR}")
+target_link_libraries(xkeys_recovery_test PRIVATE xkeys_ui xkeys_uiplugin xkeys_session Qt6::Test)
+add_test(NAME recovery COMMAND xkeys_recovery_test)
+set_tests_properties(recovery PROPERTIES LABELS recovery)
+
+set_tests_properties(ui_demo ui_recording ui_test_mode ui_profiles ui_binding_editor layout recovery PROPERTIES TIMEOUT 30
     ENVIRONMENT
         "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORMTHEME=;QT_QUICK_BACKEND=software;QT_FORCE_STDERR_LOGGING=1"
     ENVIRONMENT_MODIFICATION
         "__GLX_VENDOR_LIBRARY_NAME=unset:;QT_IM_MODULE=unset:;QT_IM_MODULES=unset:")
+
+include(cmake/install.cmake)
+
+add_executable(xkeys_install_test tests/integration/install_test.cpp)
+target_include_directories(xkeys_install_test PRIVATE "${PROJECT_SOURCE_DIR}")
+target_link_libraries(xkeys_install_test PRIVATE xkeys_session Qt6::Test)
+target_compile_definitions(xkeys_install_test PRIVATE
+    XKEYS_VERSION="${PROJECT_VERSION}"
+    XKEYS_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+    XKEYS_BUILD_DIR="${PROJECT_BINARY_DIR}"
+    XKEYS_INSTALL_PREFIX="${CMAKE_INSTALL_PREFIX}"
+    XKEYS_INSTALL_BINDIR="${CMAKE_INSTALL_BINDIR}"
+    XKEYS_INSTALL_DATADIR="${CMAKE_INSTALL_DATADIR}"
+    XKEYS_INSTALL_FULL_BINDIR="${CMAKE_INSTALL_FULL_BINDIR}"
+    XKEYS_CMAKE_COMMAND="${CMAKE_COMMAND}")
+add_dependencies(xkeys_install_test xkeys xkeysd xkeys-record)
+add_test(NAME install COMMAND xkeys_install_test)
+set_tests_properties(install PROPERTIES LABELS install TIMEOUT 30
+    ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1"
+    ENVIRONMENT_MODIFICATION "__GLX_VENDOR_LIBRARY_NAME=unset:")
 
 include(cmake/QualityChecks.cmake)

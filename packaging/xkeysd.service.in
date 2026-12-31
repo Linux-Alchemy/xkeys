@@ -1,0 +1,14 @@
+[Unit]
+Description=xkeys Razer Tartarus V2 remapping service
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart="@XKEYS_INSTALLED_BINDIR@/xkeysd" --live
+TimeoutStopSec=10
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

@@ -40,12 +40,51 @@ Controller::Controller(std::unique_ptr<CaptureBackend> capture,
         emit pendingChanged();
         emit recordingChanged();
     });
-    connect(&m_client, &ServiceClient::ready, &m_recording, &RecordingSession::refreshKeyboards);
-    connect(&m_client, &ServiceClient::transportFailed, this, [this](const QString &error) {
-        setError(error);
+    connect(&m_client, &ServiceClient::ready, this, [this] {
+        if (m_unexpectedLiveLoss && liveMode() && m_snapshot.mode == Mode::Inactive) {
+            if (m_snapshot.reason.isEmpty()) {
+                setError(QStringLiteral(
+                    "The service restarted after an unexpected stop. Factory pad behaviour "
+                    "returned while it was down; starting Inactive."));
+            } else {
+                setError(m_snapshot.reason);
+            }
+        } else if (liveMode() && m_snapshot.mode == Mode::Inactive &&
+                   !m_snapshot.reason.isEmpty() &&
+                   m_snapshot.reason.contains(QStringLiteral("unexpected stop"))) {
+            setError(m_snapshot.reason);
+        }
+        m_unexpectedLiveLoss = false;
+        m_recording.refreshKeyboards();
+    });
+    connect(&m_client, &ServiceClient::transportFailed, this,
+            [this](const QString &error, bool unexpectedFromReady, bool peerDisconnected) {
+                const Mode priorMode = m_snapshot.mode;
+                const bool hadNonInactiveLiveSession =
+                    unexpectedFromReady && liveMode() && priorMode != Mode::Inactive;
+                m_unexpectedLiveLoss = hadNonInactiveLiveSession;
+                const bool hadActiveOrSuppressedSession =
+                    hadNonInactiveLiveSession && priorMode != Mode::Edit;
+                const bool prevHidden = m_hideGenericDisconnectError;
+                m_hideGenericDisconnectError = !hadActiveOrSuppressedSession && peerDisconnected;
+                const QString nextError =
+                    hadActiveOrSuppressedSession
+                        ? QStringLiteral("The service stopped unexpectedly. Factory pad behaviour "
+                                         "returned while it was down; start the service to "
+                                         "reconnect in Inactive mode.")
+                        : error;
+                const bool sameError = m_error == nextError;
+                setError(nextError);
+                if (sameError && prevHidden != m_hideGenericDisconnectError) {
+                    emit errorChanged();
+                }
+                clearRuntime();
+            });
+    connect(&m_client, &ServiceClient::stopped, this, [this] {
+        m_unexpectedLiveLoss = false;
+        m_hideGenericDisconnectError = false;
         clearRuntime();
     });
-    connect(&m_client, &ServiceClient::stopped, this, &Controller::clearRuntime);
     connect(&m_client, &ServiceClient::replyError, this,
             [this](Operation operation, const QString &error) {
                 setError(error);
@@ -73,6 +112,8 @@ Controller::~Controller()
 void Controller::start(ServiceClient::ServiceMode mode, const QString &socketPath,
                        const QString &profilesDir)
 {
+    m_unexpectedLiveLoss = false;
+    m_hideGenericDisconnectError = false;
     m_profiles.clear();
     m_selected.reset();
     emit profilesChanged();
@@ -100,10 +141,7 @@ QString Controller::errorText() const { return m_error; }
 
 QString Controller::visibleErrorText() const
 {
-    if (!connected() && m_error == QStringLiteral("The service disconnected.")) {
-        return {};
-    }
-    return m_error;
+    return (!connected() && m_hideGenericDisconnectError) ? QString{} : m_error;
 }
 QString Controller::modeReason() const { return m_snapshot.reason; }
 
@@ -481,7 +519,11 @@ void Controller::reconnectService()
 
 void Controller::setError(const QString &error)
 {
-    if (m_error != error) {
+    const bool prevHidden = m_hideGenericDisconnectError;
+    if (error.isEmpty()) {
+        m_hideGenericDisconnectError = false;
+    }
+    if (m_error != error || prevHidden != m_hideGenericDisconnectError) {
         m_error = error;
         emit errorChanged();
     }

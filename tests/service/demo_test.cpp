@@ -622,19 +622,35 @@ void ServiceDemoTest::shutsDownCleanlyOnSigterm()
 
 void ServiceDemoTest::requiresDemoAndOffersHelpWithoutDisplay()
 {
+    auto environment = QProcessEnvironment::systemEnvironment();
+    environment.remove(QStringLiteral("WAYLAND_DISPLAY"));
+    environment.remove(QStringLiteral("DISPLAY"));
+    environment.remove(QStringLiteral("QT_FORCE_STDERR_LOGGING"));
+
+    {
+        QProcess daemon;
+        daemon.setProcessEnvironment(environment);
+        daemon.start(binary(QStringLiteral("xkeysd")), QStringList{});
+        QVERIFY(daemon.waitForFinished(timeoutMs));
+        QCOMPARE(daemon.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(daemon.exitCode(), 2);
+        QVERIFY(daemon.readAllStandardError().contains("requires --demo"));
+    }
+
+    {
+        QProcess editor;
+        editor.setProcessEnvironment(environment);
+        editor.start(binary(QStringLiteral("xkeys")),
+                     {QStringLiteral("--demo"), QStringLiteral("--live")});
+        QVERIFY(editor.waitForFinished(timeoutMs));
+        QCOMPARE(editor.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(editor.exitCode(), 2);
+        QVERIFY(editor.readAllStandardError().contains("not both"));
+    }
+
     for (const auto &name : {QStringLiteral("xkeysd"), QStringLiteral("xkeys")}) {
         QProcess process;
-        auto environment = QProcessEnvironment::systemEnvironment();
-        environment.remove(QStringLiteral("WAYLAND_DISPLAY"));
-        environment.remove(QStringLiteral("DISPLAY"));
-        environment.remove(QStringLiteral("QT_FORCE_STDERR_LOGGING"));
         process.setProcessEnvironment(environment);
-        process.start(binary(name), QStringList{});
-        QVERIFY(process.waitForFinished(timeoutMs));
-        QCOMPARE(process.exitStatus(), QProcess::NormalExit);
-        QCOMPARE(process.exitCode(), 2);
-        QVERIFY(process.readAllStandardError().contains("requires --demo"));
-
         process.start(binary(name), {QStringLiteral("--help")});
         QVERIFY(process.waitForFinished(timeoutMs));
         QCOMPARE(process.exitStatus(), QProcess::NormalExit);

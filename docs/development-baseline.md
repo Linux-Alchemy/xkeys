@@ -10,7 +10,7 @@ fetches dependencies.
 | GNU Make | Unix Makefiles generator | 4.4.1 |
 | Clang | C++20, matching AddressSanitizer and UndefinedBehaviorSanitizer runtimes | 23.1.3 |
 | clang-format and clang-tidy | LLVM tools for the development checks | 23.1.3 |
-| Qt 6 | 6.12 or later with Core, Gui, Network, Qml, Quick, QuickControls2, Test and QML tools | 6.12.0 |
+| Qt 6 | 6.12 or later with Core, DBus, Gui, Network, Qml, Quick, QuickControls2, Test and QML tools | 6.12.1 |
 | libevdev | Keyboard capture and input capability names | 1.14.0 |
 | libudev | USB keyboard inventory and identity checks | 262 |
 | xkbcommon | Hyprland keyboard layout and modifier interpretation | 1.13.2 |
@@ -148,3 +148,120 @@ The **Recording device** list can include composite devices such as a gaming mou
 that exposes keyboard interfaces. Those entries remain available for keyboard
 shortcut events. Native mouse buttons and wheel actions are not supported by the
 current recorder, profile format or output implementation.
+
+## Version, CLI, and installable packaging (`0.1.0`)
+
+Both `xkeys` and `xkeysd` report version `0.1.0` and print usage without requiring
+a display or opening any input devices:
+
+```sh
+build/dev/bin/xkeys --version
+build/dev/bin/xkeys --help
+build/dev/bin/xkeysd --version
+build/dev/bin/xkeysd --help
+```
+
+- Bare `xkeys` (no mode flag) launches live mode directly with `StartupWMClass=xkeys`
+  (equivalent to `xkeys --live`) so desktop launchers and `omarchy-launch-or-focus`
+  need no flags. `--demo` stays strictly hardware-free with `StartupWMClass=xkeys-demo`
+  and is mutually exclusive with `--live`.
+- `xkeysd` requires an explicit `--live` or `--demo` flag. Both `xkeys` (in live mode)
+  and `xkeysd` run strictly as the logged-in desktop user (no root/setuid fallback,
+  no udev rules, no ACL changes).
+
+### Staged install preview, file inventory, and uninstall
+
+Preview the exact installed layout in a staging directory (`DESTDIR`) before installing
+to a prefix (for example `~/.local` for a user-only install or `/usr/local`):
+
+```sh
+cmake -S . -B build/install -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++ \
+    -DCMAKE_INSTALL_PREFIX="$HOME/.local"
+cmake --build build/install
+stage="$(mktemp -d)"
+DESTDIR="$stage" cmake --install build/install
+find "$stage" -type f -ls
+rm -rf "$stage"
+```
+
+Exact destination inventory under `<prefix>` (owned by the installing user, zero root
+daemons or `/etc` changes):
+
+| File | Mode | Purpose |
+| --- | --- | --- |
+| `<prefix>/bin/xkeys` | `0755` | Qt Quick editor (defaults to live mode) |
+| `<prefix>/bin/xkeysd` | `0755` | Session-user remapping daemon |
+| `<prefix>/bin/xkeys-record` | `0755` | Bounded one-shot keyboard-recording helper (sibling of `xkeys`) |
+| `<prefix>/share/applications/xkeys.desktop` | `0644` | Desktop entry (`Exec="<prefix>/bin/xkeys"`, `StartupWMClass=xkeys`) |
+| `<prefix>/share/systemd/user/xkeysd.service` | `0644` | Systemd **user** service (`ExecStart="<prefix>/bin/xkeysd" --live`) |
+
+Install to the configured prefix and verify the automated staging suite:
+
+```sh
+cmake --install build/install
+ctest --test-dir build/dev -L install --output-on-failure --no-tests=error
+```
+
+Uninstall removes **only** the five xkeys-owned files recorded in `install_manifest.txt`
+and preserves personal profiles under `$XDG_CONFIG_HOME/xkeys/profiles`:
+
+```sh
+systemctl --user disable --now xkeysd.service 2>/dev/null || true
+cmake --build build/install --target uninstall
+```
+
+### User service (`xkeysd.service`) and Omarchy launch-or-focus
+
+`xkeysd.service` is a systemd **user** unit bound to `graphical-session.target` running
+as the logged-in desktop user. Every login, reboot, or service restart starts strictly
+**Inactive** with no active profile and no pad grabs; saved profiles remain available for
+manual selection and activation.
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now xkeysd.service
+systemctl --user status xkeysd.service
+systemctl --user stop xkeysd.service
+systemctl --user disable --now xkeysd.service
+```
+
+Launch or focus the installed editor on Omarchy without changing the running profile:
+
+```sh
+omarchy-launch-or-focus '^xkeys$' 'uwsm app -- xkeys'
+```
+
+To bind a Hyprland shortcut later once you choose your preferred key combination, add an
+entry in `~/.config/hypr/bindings.lua` (replace `<YOUR_COMBO>` with your chosen shortcut;
+xkeys never modifies `~/.config/hypr/bindings.lua` automatically):
+
+```lua
+-- Example only; pick your own key combination before adding to ~/.config/hypr/bindings.lua
+o.bind("<YOUR_COMBO>", "xkeys", 'omarchy-launch-or-focus "^xkeys$" "uwsm app -- xkeys"')
+```
+
+### Two-way remapper handoff with `input-remapper`
+
+Only one remapper may grab the Tartarus V2 at a time. xkeys never stops, disables, or
+modifies `input-remapper` automatically.
+
+**Handing the Tartarus V2 from `input-remapper` to `xkeys`:**
+
+1. Record your active `input-remapper` Tartarus device name and preset so you can restore
+   it later, then stop only that pad's preset:
+   ```sh
+   input-remapper-control --command stop --device "Razer Razer Tartarus V2"
+   ```
+2. Launch or focus `xkeys` (`omarchy-launch-or-focus '^xkeys$' 'uwsm app -- xkeys'`),
+   choose a saved profile, and explicitly click **Test** or **Activate**.
+3. If `input-remapper` (or autoload after reconnect) still holds the pad, xkeys fails
+   closed with an explicit busy error (`already grabbed`) rather than overriding grabs.
+
+**Handing the Tartarus V2 back from `xkeys` to `input-remapper`:**
+
+1. Click **Deactivate** in `xkeys` (or run `xkeysd --live --stop`) to release all virtual
+   outputs and `EVIOCGRAB` descriptors and restore factory behaviour.
+2. Restore your prior `input-remapper` preset explicitly:
+   ```sh
+   input-remapper-control --command start --device "Razer Razer Tartarus V2" --preset "<YOUR_PRESET>"
+   ```
