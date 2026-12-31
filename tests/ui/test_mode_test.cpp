@@ -240,6 +240,12 @@ class UiTestModeTest : public QObject
         sendJson(ipc::successReply(profilesReq.value(QStringLiteral("id")).toString(),
                                    {{QStringLiteral("profiles"), QJsonArray{}}}));
 
+        QTRY_VERIFY_WITH_TIMEOUT(peer->canReadLine(), 5000);
+        const auto devicesReq = QJsonDocument::fromJson(peer->readLine()).object();
+        QCOMPARE(devicesReq.value(QStringLiteral("op")).toString(), QStringLiteral("devices"));
+        sendJson(ipc::successReply(devicesReq.value(QStringLiteral("id")).toString(),
+                                   {{QStringLiteral("devices"), QJsonArray{}}}));
+
         QTRY_VERIFY_WITH_TIMEOUT(client.connected() && !client.pending(), 5000);
         QCOMPARE(client.mode(), QStringLiteral("Suppressed"));
         QVERIFY(client.errorText().isEmpty());

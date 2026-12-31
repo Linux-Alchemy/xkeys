@@ -20,6 +20,7 @@ struct ServiceReply {
     std::optional<ipc::Snapshot> snapshot;
     std::optional<Resolution> resolution;
     std::optional<QVariantList> profiles;
+    std::optional<QList<DiscoveredDevice>> devices;
 };
 
 class ServiceClient : public QObject

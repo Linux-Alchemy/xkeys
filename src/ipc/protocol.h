@@ -2,6 +2,7 @@
 
 #include "core/types.h"
 
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QStringList>
 
@@ -12,12 +13,14 @@ namespace xkeys::ipc
 
 inline constexpr qint64 maxFrameBytes = 65536;
 inline constexpr int timeoutMs = 3000;
+inline constexpr qsizetype maxDiscoveredDevices = 64;
 
 enum class Frame { Incomplete, Object, Invalid };
 enum class Operation {
     Hello,
     Stop,
     Profiles,
+    Devices,
     CreateProfile,
     LoadProfile,
     SaveProfile,
@@ -55,7 +58,7 @@ struct Snapshot {
     bool operator==(const Snapshot &) const = default;
 };
 
-enum class EventKind { TestInput, StateChanged, DeviceError, EditSelect };
+enum class EventKind { TestInput, StateChanged, DeviceError, EditSelect, DevicesChanged };
 
 struct ServerEvent {
     EventKind kind = EventKind::StateChanged;
@@ -63,6 +66,7 @@ struct ServerEvent {
     std::optional<Resolution> resolution;
     QString error;
     ControlId controlId;
+    QList<DiscoveredDevice> devices{};
 };
 
 Frame readFrame(QLocalSocket &socket, QJsonObject &object);
@@ -84,5 +88,12 @@ QJsonObject resolutionToJson(const Resolution &resolution);
 std::optional<Resolution> resolutionFromJson(const QJsonObject &object);
 QJsonObject metadataToJson(const Profile &profile);
 bool validMetadata(const QJsonObject &object);
+QString transportName(DeviceTransport transport);
+QString deviceClassName(DeviceClass deviceClass);
+QString accessStateName(AccessState access);
+QJsonObject discoveredDeviceToJson(const DiscoveredDevice &device);
+std::optional<DiscoveredDevice> discoveredDeviceFromJson(const QJsonObject &object);
+QJsonArray discoveredDevicesToJson(const QList<DiscoveredDevice> &devices);
+std::optional<QList<DiscoveredDevice>> discoveredDevicesFromJson(const QJsonValue &value);
 
 } // namespace xkeys::ipc

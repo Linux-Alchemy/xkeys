@@ -13,6 +13,60 @@ namespace xkeys
 
 using namespace ipc;
 
+namespace
+{
+QString transportDisplayLabel(DeviceTransport transport)
+{
+    switch (transport) {
+    case DeviceTransport::Usb:
+        return QStringLiteral("USB");
+    case DeviceTransport::WirelessReceiver:
+        return QStringLiteral("Wireless");
+    case DeviceTransport::Bluetooth:
+        return QStringLiteral("Bluetooth");
+    case DeviceTransport::Other:
+        return QStringLiteral("Other");
+    }
+    return QStringLiteral("Other");
+}
+
+QString classDisplayLabel(DeviceClass deviceClass)
+{
+    switch (deviceClass) {
+    case DeviceClass::Keypad:
+        return QStringLiteral("Keypad");
+    case DeviceClass::Keyboard:
+        return QStringLiteral("Keyboard");
+    case DeviceClass::Mouse:
+        return QStringLiteral("Mouse");
+    case DeviceClass::Gamepad:
+        return QStringLiteral("Gamepad");
+    case DeviceClass::Touchpad:
+        return QStringLiteral("Touchpad");
+    case DeviceClass::Tablet:
+        return QStringLiteral("Tablet");
+    case DeviceClass::Media:
+        return QStringLiteral("Media");
+    case DeviceClass::Other:
+        return QStringLiteral("Other");
+    }
+    return QStringLiteral("Other");
+}
+
+QString accessDisplayLabel(AccessState access)
+{
+    switch (access) {
+    case AccessState::Ready:
+        return QStringLiteral("Ready");
+    case AccessState::PartialAccess:
+        return QStringLiteral("Partial access");
+    case AccessState::NoAccess:
+        return QStringLiteral("No access");
+    }
+    return QStringLiteral("No access");
+}
+} // namespace
+
 Controller::Controller(QObject *parent)
     : Controller(makeCaptureBackend(false), makeShortcutContext(), parent)
 {
@@ -78,15 +132,18 @@ Controller::Controller(std::unique_ptr<CaptureBackend> capture,
                 if (sameError && prevHidden != m_hideGenericDisconnectError) {
                     emit errorChanged();
                 }
+                clearPendingNavigation();
                 clearRuntime();
             });
     connect(&m_client, &ServiceClient::stopped, this, [this] {
         m_unexpectedLiveLoss = false;
         m_hideGenericDisconnectError = false;
+        clearPendingNavigation();
         clearRuntime();
     });
     connect(&m_client, &ServiceClient::replyError, this,
             [this](Operation operation, const QString &error) {
+                clearPendingNavigation();
                 setError(error);
                 if (operation == Operation::SaveProfile) {
                     m_recording.finishSave(false, error);
@@ -114,9 +171,13 @@ void Controller::start(ServiceClient::ServiceMode mode, const QString &socketPat
 {
     m_unexpectedLiveLoss = false;
     m_hideGenericDisconnectError = false;
+    clearPendingNavigation();
     m_profiles.clear();
+    m_devices.clear();
     m_selected.reset();
     emit profilesChanged();
+    emit devicesChanged();
+    emit inspectedDeviceChanged();
     setError({});
     clearRuntime();
     m_client.start(socketPath, profilesDir, mode);
@@ -191,6 +252,52 @@ bool Controller::blank() const
 }
 
 QVariantList Controller::profiles() const { return m_profiles; }
+
+QVariantList Controller::discoveredDevices() const
+{
+    QVariantList result;
+    result.reserve(m_devices.size());
+    for (const auto &device : m_devices) {
+        result.append(deviceToVariantMap(device));
+    }
+    return result;
+}
+
+QString Controller::currentView() const { return m_currentView; }
+QString Controller::inspectedDeviceId() const { return m_inspectedDeviceId; }
+
+QVariantMap Controller::inspectedDevice() const
+{
+    for (const auto &device : m_devices) {
+        if (device.id == m_inspectedDeviceId) {
+            return deviceToVariantMap(device);
+        }
+    }
+    return {};
+}
+
+QVariantList Controller::inspectedDeviceProfiles() const
+{
+    QString specId;
+    for (const auto &device : m_devices) {
+        if (device.id == m_inspectedDeviceId) {
+            specId = device.specId;
+            break;
+        }
+    }
+    if (specId.isEmpty()) {
+        return {};
+    }
+    QVariantList filtered;
+    for (const auto &entry : m_profiles) {
+        const auto map = entry.toMap();
+        if (map.value(QStringLiteral("device")).toString() == specId) {
+            filtered.append(entry);
+        }
+    }
+    return filtered;
+}
+
 QString Controller::selectedProfileId() const { return m_selected ? m_selected->id : QString{}; }
 QString Controller::selectedProfileName() const
 {
@@ -366,6 +473,77 @@ QVariantList Controller::controls() const
     return result;
 }
 
+void Controller::dismissTitle()
+{
+    if (m_currentView == QStringLiteral("title")) {
+        setCurrentView(QStringLiteral("devices"));
+    }
+}
+
+void Controller::showDevices()
+{
+    if (!canNavigate()) {
+        return;
+    }
+    if (editing()) {
+        m_pendingView = QStringLiteral("devices");
+        m_pendingInspectedDeviceId.clear();
+        m_recording.discard();
+        sendRequest(Operation::Deactivate);
+        return;
+    }
+    clearPendingNavigation();
+    setCurrentView(QStringLiteral("devices"));
+}
+
+void Controller::showProfiles()
+{
+    if (!canNavigate()) {
+        return;
+    }
+    if (editing()) {
+        m_pendingView = QStringLiteral("profiles");
+        m_pendingInspectedDeviceId.clear();
+        m_recording.discard();
+        sendRequest(Operation::Deactivate);
+        return;
+    }
+    clearPendingNavigation();
+    setCurrentView(QStringLiteral("profiles"));
+}
+
+void Controller::openDevice(const QString &deviceId)
+{
+    if (!canNavigate() || deviceId.isEmpty() || !hasDevice(deviceId)) {
+        return;
+    }
+    if (editing()) {
+        m_pendingView = QStringLiteral("deviceProfiles");
+        m_pendingInspectedDeviceId = deviceId;
+        m_recording.discard();
+        sendRequest(Operation::Deactivate);
+        return;
+    }
+    clearPendingNavigation();
+    const bool deviceChanged = m_inspectedDeviceId != deviceId;
+    m_inspectedDeviceId = deviceId;
+    const bool viewChanged = m_currentView != QStringLiteral("deviceProfiles");
+    m_currentView = QStringLiteral("deviceProfiles");
+    if (deviceChanged || viewChanged) {
+        emit navigationChanged();
+    }
+    emit inspectedDeviceChanged();
+}
+
+void Controller::openProfile(const QString &profileId)
+{
+    if (!canChange() || m_recording.state() == RecordingSession::State::Draft ||
+        profileId.isEmpty()) {
+        return;
+    }
+    selectProfile(profileId);
+}
+
 void Controller::createProfile(const QString &name)
 {
     if (canChange()) {
@@ -508,9 +686,18 @@ void Controller::stopService()
 void Controller::reconnectService()
 {
     if (m_client.state() == ServiceClient::State::Disconnected) {
+        clearPendingNavigation();
         m_profiles.clear();
+        m_devices.clear();
         m_selected.reset();
+        if (m_currentView == QStringLiteral("workspace") ||
+            m_currentView == QStringLiteral("deviceProfiles")) {
+            m_inspectedDeviceId.clear();
+            setCurrentView(QStringLiteral("devices"));
+        }
         emit profilesChanged();
+        emit devicesChanged();
+        emit inspectedDeviceChanged();
         setError({});
         clearRuntime();
         m_client.reconnect();
@@ -549,8 +736,29 @@ void Controller::sendAfterLeavingEdit(Operation operation, const QJsonObject &ar
 void Controller::handleReply(const ServiceReply &reply)
 {
     if (reply.profiles) {
-        m_profiles = *reply.profiles;
+        QVariantList enriched;
+        enriched.reserve(reply.profiles->size());
+        for (const auto &entry : *reply.profiles) {
+            QVariantMap map = entry.toMap();
+            const QString deviceId = map.value(QStringLiteral("device")).toString();
+            const auto *spec = findDeviceSpec(deviceId);
+            map.insert(QStringLiteral("deviceName"), spec ? spec->name : deviceId);
+            enriched.append(std::move(map));
+        }
+        m_profiles = std::move(enriched);
         emit profilesChanged();
+        emit devicesChanged();
+        emit inspectedDeviceChanged();
+        return;
+    }
+    if (reply.devices) {
+        m_devices = *reply.devices;
+        if (m_currentView == QStringLiteral("deviceProfiles") && !hasDevice(m_inspectedDeviceId)) {
+            m_inspectedDeviceId.clear();
+            setCurrentView(QStringLiteral("devices"));
+        }
+        emit devicesChanged();
+        emit inspectedDeviceChanged();
         return;
     }
     if (reply.operation == Operation::Stop) {
@@ -586,6 +794,37 @@ void Controller::handleReply(const ServiceReply &reply)
     if (reply.operation == Operation::SaveProfile) {
         m_recording.finishSave(true);
     }
+    if (reply.operation == Operation::LoadProfile || reply.operation == Operation::CreateProfile ||
+        reply.operation == Operation::Edit) {
+        clearPendingNavigation();
+        setCurrentView(QStringLiteral("workspace"));
+    } else if (reply.operation == Operation::DeleteProfile && !m_selected &&
+               m_currentView == QStringLiteral("workspace")) {
+        clearPendingNavigation();
+        setCurrentView(QStringLiteral("profiles"));
+    } else if (reply.operation == Operation::Deactivate && !m_pendingView.isEmpty()) {
+        const QString targetView = m_pendingView;
+        const QString targetDevice = m_pendingInspectedDeviceId;
+        clearPendingNavigation();
+        if (targetView == QStringLiteral("deviceProfiles")) {
+            if (hasDevice(targetDevice)) {
+                const bool deviceChanged = m_inspectedDeviceId != targetDevice;
+                m_inspectedDeviceId = targetDevice;
+                const bool viewChanged = m_currentView != targetView;
+                m_currentView = targetView;
+                if (deviceChanged || viewChanged) {
+                    emit navigationChanged();
+                }
+                emit inspectedDeviceChanged();
+            } else {
+                m_inspectedDeviceId.clear();
+                setCurrentView(QStringLiteral("devices"));
+                emit inspectedDeviceChanged();
+            }
+        } else {
+            setCurrentView(targetView);
+        }
+    }
     if (selectionChanged || reply.snapshot.has_value()) {
         emit simulationChanged();
         emit profileChanged();
@@ -597,6 +836,16 @@ void Controller::handleReply(const ServiceReply &reply)
 
 void Controller::handleEvent(const ServerEvent &event)
 {
+    if (event.kind == EventKind::DevicesChanged) {
+        m_devices = event.devices;
+        if (m_currentView == QStringLiteral("deviceProfiles") && !hasDevice(m_inspectedDeviceId)) {
+            m_inspectedDeviceId.clear();
+            setCurrentView(QStringLiteral("devices"));
+        }
+        emit devicesChanged();
+        emit inspectedDeviceChanged();
+        return;
+    }
     const Mode previousMode = m_snapshot.mode;
     const QString previousReason = m_snapshot.reason;
     const int previousLayer = m_snapshot.activeLayer;
@@ -637,6 +886,8 @@ void Controller::handleEvent(const ServerEvent &event)
         break;
     case EventKind::EditSelect:
         beginEdit(event.controlId, m_editLayer);
+        break;
+    case EventKind::DevicesChanged:
         break;
     }
     emit simulationChanged();
@@ -711,6 +962,64 @@ QJsonObject Controller::selectedVersion() const
 bool Controller::canChange() const
 {
     return connected() && !pending() && !m_recording.busy() && !m_recording.saving();
+}
+
+bool Controller::canNavigate() const
+{
+    return connected() && !pending() && !m_recording.busy() && !m_recording.saving() &&
+           m_recording.state() != RecordingSession::State::Draft;
+}
+
+void Controller::clearPendingNavigation()
+{
+    m_pendingView.clear();
+    m_pendingInspectedDeviceId.clear();
+}
+
+void Controller::setCurrentView(const QString &view)
+{
+    if (m_currentView != view) {
+        m_currentView = view;
+        emit navigationChanged();
+    }
+}
+
+bool Controller::hasDevice(const QString &deviceId) const
+{
+    for (const auto &device : m_devices) {
+        if (device.id == deviceId) {
+            return true;
+        }
+    }
+    return false;
+}
+
+QVariantMap Controller::deviceToVariantMap(const DiscoveredDevice &device) const
+{
+    int profileCount = 0;
+    if (!device.specId.isEmpty()) {
+        for (const auto &entry : m_profiles) {
+            if (entry.toMap().value(QStringLiteral("device")).toString() == device.specId) {
+                ++profileCount;
+            }
+        }
+    }
+    return {
+        {QStringLiteral("id"), device.id},
+        {QStringLiteral("specId"), device.specId},
+        {QStringLiteral("name"), device.name},
+        {QStringLiteral("vendor"), static_cast<int>(device.vendor)},
+        {QStringLiteral("product"), static_cast<int>(device.product)},
+        {QStringLiteral("transport"), transportName(device.transport)},
+        {QStringLiteral("transportLabel"), transportDisplayLabel(device.transport)},
+        {QStringLiteral("deviceClass"), deviceClassName(device.deviceClass)},
+        {QStringLiteral("classLabel"), classDisplayLabel(device.deviceClass)},
+        {QStringLiteral("access"), accessStateName(device.access)},
+        {QStringLiteral("accessLabel"), accessDisplayLabel(device.access)},
+        {QStringLiteral("interfaceCount"), device.interfaceCount},
+        {QStringLiteral("supportedForProfiles"), device.specId == defaultDeviceId()},
+        {QStringLiteral("profileCount"), profileCount},
+    };
 }
 
 } // namespace xkeys

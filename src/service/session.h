@@ -4,6 +4,7 @@
 #include "core/remapper.h"
 #include "ipc/endpoint.h"
 #include "ipc/protocol.h"
+#include "linux/device_discovery.h"
 #include "linux/sleep_monitor.h"
 #include "linux/tartarus_port.h"
 #include "linux/uinput_output.h"
@@ -74,7 +75,9 @@ class LiveSession final : public Session
     LiveSession(const QString &profilesDir, std::unique_ptr<pad::DevicePort> port,
                 std::unique_ptr<pad::OutputDevice> output = nullptr,
                 std::unique_ptr<pad::SleepMonitor> sleepMonitor = nullptr,
-                QString initialReason = {}, QObject *parent = nullptr);
+                QString initialReason = {},
+                std::unique_ptr<pad::DeviceDiscovery> discovery = nullptr,
+                QObject *parent = nullptr);
     ~LiveSession() override;
 
     QJsonObject handle(const QLocalSocket &peer, const ipc::Request &request) override;
@@ -107,6 +110,7 @@ class LiveSession final : public Session
     void onSyncDropped(const QString &reason);
     void onDeviceLost(const QString &reason);
     void onPrepareForSleep(bool sleeping);
+    void onDevicesChanged();
     void emitStateChanged();
 
     QString m_profilesDir;
@@ -114,6 +118,7 @@ class LiveSession final : public Session
     std::unique_ptr<pad::DevicePort> m_port;
     std::unique_ptr<pad::OutputDevice> m_output;
     std::unique_ptr<pad::SleepMonitor> m_sleepMonitor;
+    std::unique_ptr<pad::DeviceDiscovery> m_discovery;
     Remapper m_remapper;
     std::optional<Profile> m_activeProfile;
     ipc::Mode m_activeIntent = ipc::Mode::Inactive;
@@ -150,6 +155,7 @@ class ServiceServer final : public QObject
         QLocalSocket *socket = nullptr;
         QTimer *deadline = nullptr;
         bool greeted = false;
+        bool subscribedDevices = false;
     };
 
     static constexpr int maxPeers = 16;

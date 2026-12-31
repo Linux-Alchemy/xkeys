@@ -151,4 +151,24 @@ struct Resolution {
     OutputBatch output{};
 };
 
+inline constexpr qsizetype maxDeviceNameLength = 128;
+
+enum class DeviceTransport { Usb, WirelessReceiver, Bluetooth, Other };
+enum class DeviceClass { Keypad, Keyboard, Mouse, Gamepad, Touchpad, Tablet, Media, Other };
+enum class AccessState { Ready, NoAccess, PartialAccess };
+
+struct DiscoveredDevice {
+    QString id;
+    QString specId;
+    QString name;
+    quint16 vendor = 0;
+    quint16 product = 0;
+    DeviceTransport transport = DeviceTransport::Other;
+    DeviceClass deviceClass = DeviceClass::Other;
+    AccessState access = AccessState::NoAccess;
+    int interfaceCount = 0;
+
+    bool operator==(const DiscoveredDevice &) const = default;
+};
+
 } // namespace xkeys

@@ -1,5 +1,6 @@
 #include "session.h"
 
+#include "core/device_spec.h"
 #include "ipc/endpoint.h"
 
 #include <QJsonArray>
@@ -31,6 +32,14 @@ QJsonObject profilesReply(const ProfileStore &store, const QString &id)
         list.append(metadataToJson(profile));
     }
     return successReply(id, {{QStringLiteral("profiles"), list}});
+}
+
+QList<DiscoveredDevice> boundedDevices(const QList<DiscoveredDevice> &devices)
+{
+    if (devices.size() <= maxDiscoveredDevices) {
+        return devices;
+    }
+    return devices.mid(0, maxDiscoveredDevices);
 }
 
 QJsonObject saveProfileReply(ProfileStore &store, const QString &id, Profile profile,
@@ -75,6 +84,23 @@ QJsonObject DemoSession::handle(const QLocalSocket &peer, const Request &request
     }
     case Operation::Profiles:
         return profilesReply(m_store, request.id);
+    case Operation::Devices: {
+        const QList<DiscoveredDevice> demoDevices{
+            DiscoveredDevice{
+                QStringLiteral("demo:razer-tartarus-v2"),
+                defaultDeviceId(),
+                tartarusV2Spec().name,
+                0x1532,
+                0x022b,
+                DeviceTransport::Usb,
+                DeviceClass::Keypad,
+                AccessState::Ready,
+                3,
+            },
+        };
+        return successReply(request.id,
+                            {{QStringLiteral("devices"), discoveredDevicesToJson(demoDevices)}});
+    }
     case Operation::LoadProfile: {
         const auto profile =
             m_store.load(request.args.value(QStringLiteral("profileId")).toString());
@@ -177,6 +203,7 @@ QJsonObject DemoSession::mutate(const Request &request)
     case Operation::Hello:
     case Operation::Stop:
     case Operation::Profiles:
+    case Operation::Devices:
     case Operation::LoadProfile:
     case Operation::EnterTest:
     case Operation::ResumeTest:
@@ -260,9 +287,10 @@ QJsonObject DemoSession::input(const Request &request)
 LiveSession::LiveSession(const QString &profilesDir, std::unique_ptr<pad::DevicePort> port,
                          std::unique_ptr<pad::OutputDevice> output,
                          std::unique_ptr<pad::SleepMonitor> sleepMonitor, QString initialReason,
-                         QObject *parent)
+                         std::unique_ptr<pad::DeviceDiscovery> discovery, QObject *parent)
     : Session(parent), m_profilesDir(profilesDir), m_store(profilesDir), m_port(std::move(port)),
-      m_output(std::move(output)), m_sleepMonitor(std::move(sleepMonitor))
+      m_output(std::move(output)), m_sleepMonitor(std::move(sleepMonitor)),
+      m_discovery(std::move(discovery))
 {
     m_state.reason = std::move(initialReason);
     if (m_port) {
@@ -275,9 +303,19 @@ LiveSession::LiveSession(const QString &profilesDir, std::unique_ptr<pad::Device
         connect(m_sleepMonitor.get(), &pad::SleepMonitor::prepareForSleep, this,
                 &LiveSession::onPrepareForSleep);
     }
+    if (m_discovery) {
+        connect(m_discovery.get(), &pad::DeviceDiscovery::devicesChanged, this,
+                &LiveSession::onDevicesChanged);
+    }
 }
 
-LiveSession::~LiveSession() { shutdown(); }
+LiveSession::~LiveSession()
+{
+    if (m_discovery) {
+        m_discovery->disconnect(this);
+    }
+    shutdown();
+}
 
 void LiveSession::shutdown()
 {
@@ -307,6 +345,18 @@ QJsonObject LiveSession::handle(const QLocalSocket &peer, const Request &request
     }
     case Operation::Profiles:
         return profilesReply(m_store, request.id);
+    case Operation::Devices: {
+        if (!m_discovery) {
+            return successReply(request.id, {{QStringLiteral("devices"), QJsonArray{}}});
+        }
+        const auto discovered = m_discovery->list();
+        if (!discovered) {
+            return errorReply(request.id, discovered.error().message);
+        }
+        return successReply(request.id,
+                            {{QStringLiteral("devices"),
+                              discoveredDevicesToJson(boundedDevices(discovered.value()))}});
+    }
     case Operation::LoadProfile: {
         const auto profile =
             m_store.load(request.args.value(QStringLiteral("profileId")).toString());
@@ -826,6 +876,7 @@ QJsonObject LiveSession::mutate(const Request &request)
     case Operation::Hello:
     case Operation::Stop:
     case Operation::Profiles:
+    case Operation::Devices:
     case Operation::LoadProfile:
         return errorReply(id, QStringLiteral("Invalid request."));
     }
@@ -1119,6 +1170,19 @@ void LiveSession::onPrepareForSleep(bool sleeping)
     }
 }
 
+void LiveSession::onDevicesChanged()
+{
+    if (!m_discovery) {
+        return;
+    }
+    const auto discovered = m_discovery->list();
+    if (!discovered) {
+        return;
+    }
+    emit eventReady(ServerEvent{
+        EventKind::DevicesChanged, {}, std::nullopt, {}, {}, boundedDevices(discovered.value())});
+}
+
 void LiveSession::emitStateChanged()
 {
     emit eventReady(ServerEvent{EventKind::StateChanged, snapshot(), std::nullopt, {}, {}});
@@ -1209,7 +1273,7 @@ void ServiceServer::acceptPeers()
         connect(deadline, &QTimer::timeout, socket, &QLocalSocket::abort);
         deadline->start(timeoutMs);
 
-        m_peers.append({socket, deadline, false});
+        m_peers.append({socket, deadline, false, false});
         connect(socket, &QLocalSocket::disconnected, this, [this, socket] {
             m_peers.removeIf([socket](const Peer &peer) { return peer.socket == socket; });
             if (m_session) {
@@ -1280,6 +1344,9 @@ void ServiceServer::consume(QLocalSocket &socket)
             stop(socket, request.id);
             return;
         }
+        if (request.operation == Operation::Devices) {
+            peer->subscribedDevices = true;
+        }
 
         const Snapshot before = m_session->snapshot();
         const QJsonObject reply = m_session->handle(socket, request);
@@ -1289,7 +1356,7 @@ void ServiceServer::consume(QLocalSocket &socket)
             return;
         }
         if (m_session->pushesEvents() && request.operation != Operation::Hello &&
-            request.operation != Operation::Profiles &&
+            request.operation != Operation::Profiles && request.operation != Operation::Devices &&
             request.operation != Operation::LoadProfile) {
             const Snapshot after = m_session->snapshot();
             if (before != after && reply.value(QStringLiteral("ok")).toBool()) {
@@ -1308,6 +1375,7 @@ void ServiceServer::broadcast(const ServerEvent &event, const QLocalSocket *excl
 
     const bool ownerOnly =
         event.kind == EventKind::EditSelect || event.kind == EventKind::TestInput;
+    const bool devicesOnly = event.kind == EventKind::DevicesChanged;
     const QLocalSocket *owner = ownerOnly && m_session ? m_session->owner() : nullptr;
     if (ownerOnly && !owner) {
         return;
@@ -1318,6 +1386,9 @@ void ServiceServer::broadcast(const ServerEvent &event, const QLocalSocket *excl
     QList<QLocalSocket *> failed;
     for (const auto &peer : peers) {
         if (ownerOnly && peer.socket != owner) {
+            continue;
+        }
+        if (devicesOnly && !peer.subscribedDevices) {
             continue;
         }
         if (peer.greeted && peer.socket && peer.socket != exclude &&

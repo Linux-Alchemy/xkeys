@@ -26,6 +26,7 @@ constexpr std::pair<Operation, QLatin1StringView> operations[] = {
     {Operation::Hello, QLatin1StringView("hello")},
     {Operation::Stop, QLatin1StringView("stop")},
     {Operation::Profiles, QLatin1StringView("profiles")},
+    {Operation::Devices, QLatin1StringView("devices")},
     {Operation::CreateProfile, QLatin1StringView("create")},
     {Operation::LoadProfile, QLatin1StringView("load")},
     {Operation::SaveProfile, QLatin1StringView("save")},
@@ -44,6 +45,7 @@ constexpr std::pair<EventKind, QLatin1StringView> events[] = {
     {EventKind::StateChanged, QLatin1StringView("stateChanged")},
     {EventKind::DeviceError, QLatin1StringView("deviceError")},
     {EventKind::EditSelect, QLatin1StringView("editSelect")},
+    {EventKind::DevicesChanged, QLatin1StringView("devicesChanged")},
 };
 
 bool validId(const QJsonValue &value)
@@ -68,6 +70,7 @@ bool validArgs(const Request &request)
     case Operation::Hello:
     case Operation::Stop:
     case Operation::Profiles:
+    case Operation::Devices:
     case Operation::Deactivate:
     case Operation::Reset:
     case Operation::ResumeTest:
@@ -248,13 +251,18 @@ QJsonObject makeEvent(const ServerEvent &event)
 {
     const auto item =
         std::ranges::find(events, event.kind, &std::pair<EventKind, QLatin1StringView>::first);
-    QJsonObject data{{QStringLiteral("state"), snapshotToJson(event.snapshot)}};
-    if (event.kind == EventKind::TestInput && event.resolution) {
-        data.insert(QStringLiteral("resolution"), resolutionToJson(*event.resolution));
-    } else if (event.kind == EventKind::DeviceError) {
-        data.insert(QStringLiteral("error"), event.error);
-    } else if (event.kind == EventKind::EditSelect) {
-        data.insert(QStringLiteral("control"), event.controlId);
+    QJsonObject data;
+    if (event.kind == EventKind::DevicesChanged) {
+        data.insert(QStringLiteral("devices"), discoveredDevicesToJson(event.devices));
+    } else {
+        data.insert(QStringLiteral("state"), snapshotToJson(event.snapshot));
+        if (event.kind == EventKind::TestInput && event.resolution) {
+            data.insert(QStringLiteral("resolution"), resolutionToJson(*event.resolution));
+        } else if (event.kind == EventKind::DeviceError) {
+            data.insert(QStringLiteral("error"), event.error);
+        } else if (event.kind == EventKind::EditSelect) {
+            data.insert(QStringLiteral("control"), event.controlId);
+        }
     }
     return {{QStringLiteral("version"), version},
             {QStringLiteral("event"), item == std::end(events) ? QString{} : QString(item->second)},
@@ -275,11 +283,23 @@ bool parseEvent(const QJsonObject &object, ServerEvent &event)
         return false;
     }
     const QJsonObject data = dataValue.toObject();
+    event.kind = item->first;
+    if (event.kind == EventKind::DevicesChanged) {
+        if (data.size() != 1) {
+            return false;
+        }
+        const auto parsedDevices = discoveredDevicesFromJson(data.value(QStringLiteral("devices")));
+        if (!parsedDevices) {
+            return false;
+        }
+        event.devices = *parsedDevices;
+        return true;
+    }
+
     const auto parsedState = snapshotFromJson(data.value(QStringLiteral("state")).toObject());
     if (!parsedState) {
         return false;
     }
-    event.kind = item->first;
     event.snapshot = *parsedState;
     switch (event.kind) {
     case EventKind::StateChanged:
@@ -310,6 +330,8 @@ bool parseEvent(const QJsonObject &object, ServerEvent &event)
         event.controlId = control;
         return true;
     }
+    case EventKind::DevicesChanged:
+        return false;
     }
     return false;
 }
@@ -534,6 +556,208 @@ bool validMetadata(const QJsonObject &object)
     return static_cast<bool>(
         validateProfileIdentity(device.toString(), object.value(QStringLiteral("id")).toString(),
                                 object.value(QStringLiteral("name")).toString(), revision));
+}
+
+QString transportName(DeviceTransport transport)
+{
+    switch (transport) {
+    case DeviceTransport::Usb:
+        return QStringLiteral("usb");
+    case DeviceTransport::WirelessReceiver:
+        return QStringLiteral("wirelessReceiver");
+    case DeviceTransport::Bluetooth:
+        return QStringLiteral("bluetooth");
+    case DeviceTransport::Other:
+        return QStringLiteral("other");
+    }
+    return {};
+}
+
+QString deviceClassName(DeviceClass deviceClass)
+{
+    switch (deviceClass) {
+    case DeviceClass::Keypad:
+        return QStringLiteral("keypad");
+    case DeviceClass::Keyboard:
+        return QStringLiteral("keyboard");
+    case DeviceClass::Mouse:
+        return QStringLiteral("mouse");
+    case DeviceClass::Gamepad:
+        return QStringLiteral("gamepad");
+    case DeviceClass::Touchpad:
+        return QStringLiteral("touchpad");
+    case DeviceClass::Tablet:
+        return QStringLiteral("tablet");
+    case DeviceClass::Media:
+        return QStringLiteral("media");
+    case DeviceClass::Other:
+        return QStringLiteral("other");
+    }
+    return {};
+}
+
+QString accessStateName(AccessState access)
+{
+    switch (access) {
+    case AccessState::Ready:
+        return QStringLiteral("ready");
+    case AccessState::NoAccess:
+        return QStringLiteral("noAccess");
+    case AccessState::PartialAccess:
+        return QStringLiteral("partialAccess");
+    }
+    return {};
+}
+
+QJsonObject discoveredDeviceToJson(const DiscoveredDevice &device)
+{
+    return {{QStringLiteral("id"), device.id},
+            {QStringLiteral("specId"), device.specId},
+            {QStringLiteral("name"), device.name},
+            {QStringLiteral("vendor"), static_cast<int>(device.vendor)},
+            {QStringLiteral("product"), static_cast<int>(device.product)},
+            {QStringLiteral("transport"), transportName(device.transport)},
+            {QStringLiteral("deviceClass"), deviceClassName(device.deviceClass)},
+            {QStringLiteral("access"), accessStateName(device.access)},
+            {QStringLiteral("interfaceCount"), device.interfaceCount}};
+}
+
+std::optional<DiscoveredDevice> discoveredDeviceFromJson(const QJsonObject &object)
+{
+    constexpr int maxInterfacesPerDevice = 256;
+    if (object.size() != 9) {
+        return std::nullopt;
+    }
+
+    const auto idVal = object.value(QStringLiteral("id"));
+    const auto specVal = object.value(QStringLiteral("specId"));
+    const auto nameVal = object.value(QStringLiteral("name"));
+    const auto vendorVal = object.value(QStringLiteral("vendor"));
+    const auto productVal = object.value(QStringLiteral("product"));
+    const auto transportVal = object.value(QStringLiteral("transport"));
+    const auto classVal = object.value(QStringLiteral("deviceClass"));
+    const auto accessVal = object.value(QStringLiteral("access"));
+    const auto countVal = object.value(QStringLiteral("interfaceCount"));
+
+    if (!validId(idVal) || !specVal.isString() || !nameVal.isString() || !vendorVal.isDouble() ||
+        !productVal.isDouble() || !transportVal.isString() || !classVal.isString() ||
+        !accessVal.isString() || !countVal.isDouble()) {
+        return std::nullopt;
+    }
+
+    const QString id = idVal.toString();
+    if (std::ranges::any_of(id, [](QChar ch) {
+            return ch.isNull() || ch < u' ' || ch == QChar(0x7f) || ch.isSpace();
+        })) {
+        return std::nullopt;
+    }
+
+    const QString specId = specVal.toString();
+    if (!specId.isEmpty() && findDeviceSpec(specId) == nullptr) {
+        return std::nullopt;
+    }
+
+    const QString name = nameVal.toString();
+    if (name.trimmed().isEmpty() || name.size() > maxDeviceNameLength ||
+        std::ranges::any_of(
+            name, [](QChar ch) { return ch.isNull() || ch < u' ' || ch == QChar(0x7f); })) {
+        return std::nullopt;
+    }
+
+    const qint64 vendor = vendorVal.toInteger(-1);
+    const qint64 product = productVal.toInteger(-1);
+    const qint64 count = countVal.toInteger(-1);
+    if (vendor < 0 || vendor > 0xffff || static_cast<double>(vendor) != vendorVal.toDouble() ||
+        product < 0 || product > 0xffff || static_cast<double>(product) != productVal.toDouble() ||
+        count < 1 || count > maxInterfacesPerDevice ||
+        static_cast<double>(count) != countVal.toDouble()) {
+        return std::nullopt;
+    }
+
+    std::optional<DeviceTransport> transport;
+    for (const DeviceTransport candidate : {DeviceTransport::Usb, DeviceTransport::WirelessReceiver,
+                                            DeviceTransport::Bluetooth, DeviceTransport::Other}) {
+        if (transportVal.toString() == transportName(candidate)) {
+            transport = candidate;
+            break;
+        }
+    }
+    if (!transport) {
+        return std::nullopt;
+    }
+
+    std::optional<DeviceClass> deviceClass;
+    for (const DeviceClass candidate :
+         {DeviceClass::Keypad, DeviceClass::Keyboard, DeviceClass::Mouse, DeviceClass::Gamepad,
+          DeviceClass::Touchpad, DeviceClass::Tablet, DeviceClass::Media, DeviceClass::Other}) {
+        if (classVal.toString() == deviceClassName(candidate)) {
+            deviceClass = candidate;
+            break;
+        }
+    }
+    if (!deviceClass) {
+        return std::nullopt;
+    }
+
+    std::optional<AccessState> access;
+    for (const AccessState candidate :
+         {AccessState::Ready, AccessState::NoAccess, AccessState::PartialAccess}) {
+        if (accessVal.toString() == accessStateName(candidate)) {
+            access = candidate;
+            break;
+        }
+    }
+    if (!access) {
+        return std::nullopt;
+    }
+
+    return DiscoveredDevice{
+        idVal.toString(),
+        specId,
+        name,
+        static_cast<quint16>(vendor),
+        static_cast<quint16>(product),
+        *transport,
+        *deviceClass,
+        *access,
+        static_cast<int>(count),
+    };
+}
+
+QJsonArray discoveredDevicesToJson(const QList<DiscoveredDevice> &devices)
+{
+    QJsonArray array;
+    const qsizetype limit = std::min(devices.size(), maxDiscoveredDevices);
+    for (qsizetype index = 0; index < limit; ++index) {
+        array.append(discoveredDeviceToJson(devices.at(index)));
+    }
+    return array;
+}
+
+std::optional<QList<DiscoveredDevice>> discoveredDevicesFromJson(const QJsonValue &value)
+{
+    if (!value.isArray()) {
+        return std::nullopt;
+    }
+    const QJsonArray array = value.toArray();
+    if (array.size() > maxDiscoveredDevices) {
+        return std::nullopt;
+    }
+    QList<DiscoveredDevice> result;
+    result.reserve(array.size());
+    QSet<QString> seenIds;
+    for (const auto item : array) {
+        if (!item.isObject()) {
+            return std::nullopt;
+        }
+        auto parsed = discoveredDeviceFromJson(item.toObject());
+        if (!parsed || seenIds.contains(parsed->id)) {
+            return std::nullopt;
+        }
+        seenIds.insert(parsed->id);
+        result.append(std::move(*parsed));
+    }
+    return result;
 }
 
 } // namespace xkeys::ipc

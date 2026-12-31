@@ -37,6 +37,12 @@ class Controller : public QObject
     Q_PROPERTY(bool blank READ blank NOTIFY resolutionChanged)
     Q_PROPERTY(QVariantList controls READ controls CONSTANT)
     Q_PROPERTY(QVariantList profiles READ profiles NOTIFY profilesChanged)
+    Q_PROPERTY(QVariantList discoveredDevices READ discoveredDevices NOTIFY devicesChanged)
+    Q_PROPERTY(QString currentView READ currentView NOTIFY navigationChanged)
+    Q_PROPERTY(QString inspectedDeviceId READ inspectedDeviceId NOTIFY navigationChanged)
+    Q_PROPERTY(QVariantMap inspectedDevice READ inspectedDevice NOTIFY inspectedDeviceChanged)
+    Q_PROPERTY(QVariantList inspectedDeviceProfiles READ inspectedDeviceProfiles NOTIFY
+                   inspectedDeviceChanged)
     Q_PROPERTY(QString selectedProfileId READ selectedProfileId NOTIFY profileChanged)
     Q_PROPERTY(QString selectedProfileName READ selectedProfileName NOTIFY profileChanged)
     Q_PROPERTY(bool hasProfile READ hasProfile NOTIFY profileChanged)
@@ -95,6 +101,11 @@ class Controller : public QObject
     bool blank() const;
     QVariantList controls() const;
     QVariantList profiles() const;
+    QVariantList discoveredDevices() const;
+    QString currentView() const;
+    QString inspectedDeviceId() const;
+    QVariantMap inspectedDevice() const;
+    QVariantList inspectedDeviceProfiles() const;
     QString selectedProfileId() const;
     QString selectedProfileName() const;
     bool hasProfile() const;
@@ -138,6 +149,12 @@ class Controller : public QObject
     Q_INVOKABLE void cancelDraft();
     Q_INVOKABLE void setConflictAcknowledged(bool acknowledged);
 
+    Q_INVOKABLE void dismissTitle();
+    Q_INVOKABLE void showDevices();
+    Q_INVOKABLE void showProfiles();
+    Q_INVOKABLE void openDevice(const QString &deviceId);
+    Q_INVOKABLE void openProfile(const QString &profileId);
+
     Q_INVOKABLE void createProfile(const QString &name);
     Q_INVOKABLE void selectProfile(const QString &id);
     Q_INVOKABLE void renameSelected(const QString &name);
@@ -162,6 +179,9 @@ class Controller : public QObject
     void errorChanged();
     void resolutionChanged();
     void profilesChanged();
+    void devicesChanged();
+    void navigationChanged();
+    void inspectedDeviceChanged();
     void profileChanged();
     void simulationChanged();
     void recordingChanged();
@@ -182,6 +202,11 @@ class Controller : public QObject
     Binding editBinding() const;
     QJsonObject selectedVersion() const;
     bool canChange() const;
+    bool canNavigate() const;
+    void setCurrentView(const QString &view);
+    void clearPendingNavigation();
+    QVariantMap deviceToVariantMap(const DiscoveredDevice &device) const;
+    bool hasDevice(const QString &deviceId) const;
     const DeviceSpec &currentSpec() const;
     bool isLayerControl(const QString &controlId) const;
 
@@ -191,6 +216,11 @@ class Controller : public QObject
     Resolution m_resolution;
     ipc::Snapshot m_snapshot;
     QVariantList m_profiles;
+    QList<DiscoveredDevice> m_devices;
+    QString m_currentView = QStringLiteral("title");
+    QString m_inspectedDeviceId;
+    QString m_pendingView;
+    QString m_pendingInspectedDeviceId;
     std::optional<Profile> m_selected;
     QString m_editControl;
     int m_editLayer = 1;

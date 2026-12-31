@@ -283,12 +283,16 @@ class UiLayoutTest : public QObject
 
         controller.startLive(socketPath, profilesDir);
         QTRY_VERIFY_WITH_TIMEOUT(controller.connected() && !controller.pending(), 5000);
+        controller.dismissTitle();
 
-        // 1. Clean empty state before any profile is selected: keypad hidden, no redundant banner.
+        // 1. Clean initial landing before any profile is selected: Devices view visible, keypad
+        // hidden, no redundant banner.
+        auto *devicesView = findItem(window, QStringLiteral("devicesView"));
         auto *emptyCard = findItem(window, QStringLiteral("emptyStateCard"));
         auto *keypad = findItem(window, QStringLiteral("keypad"));
         auto *banner = findItem(window, QStringLiteral("activeProfileBanner"));
-        QVERIFY(emptyCard != nullptr && emptyCard->isVisible());
+        QVERIFY(devicesView != nullptr && devicesView->isVisible());
+        QVERIFY(emptyCard != nullptr && !emptyCard->isVisible());
         QVERIFY(keypad != nullptr && !keypad->isVisible());
         QVERIFY(banner != nullptr && banner->property("text").toString().isEmpty());
         maybeSaveScreenshot(window, QStringLiteral("01-dark-empty"));
