@@ -197,13 +197,14 @@ void UiDemoTest::makeAssignedProfile()
     const auto loaded = store.load(id);
     QVERIFY(loaded);
     auto profile = loaded.value();
-    profile.thumbLayer = true;
-    profile.layers[0].insert(QStringLiteral("key01"),
-                             {QStringLiteral("First chord"), {KEY_LEFTCTRL, KEY_LEFTALT, KEY_E}});
-    profile.layers[0].insert(QStringLiteral("key02"), {{}, {KEY_LEFTSHIFT, KEY_F}});
-    profile.layers[0].insert(QStringLiteral("key03"), {{}, {KEY_LEFTCTRL, KEY_LEFTALT, KEY_E}});
-    profile.layers[0].insert(QStringLiteral("thumb"), {{}, {KEY_SPACE}});
-    profile.layers[1].insert(QStringLiteral("key01"), {{}, {KEY_W}});
+    auto &device = profile.devices[0];
+    device.thumbLayer = true;
+    device.layers[0].insert(QStringLiteral("key01"),
+                            {QStringLiteral("First chord"), {KEY_LEFTCTRL, KEY_LEFTALT, KEY_E}});
+    device.layers[0].insert(QStringLiteral("key02"), {{}, {KEY_LEFTSHIFT, KEY_F}});
+    device.layers[0].insert(QStringLiteral("key03"), {{}, {KEY_LEFTCTRL, KEY_LEFTALT, KEY_E}});
+    device.layers[0].insert(QStringLiteral("thumb"), {{}, {KEY_SPACE}});
+    device.layers[1].insert(QStringLiteral("key01"), {{}, {KEY_W}});
     QVERIFY(store.save(profile, profile.revision));
     controller_->selectProfile(id);
     QTRY_VERIFY(!controller_->pending());
@@ -251,7 +252,8 @@ void UiDemoTest::createsEditsAndActivatesExplicitly()
     const auto alphaSaved = store.load(alphaId);
     QVERIFY(alphaSaved);
     auto alpha = alphaSaved.value();
-    alpha.layers[0].insert(QStringLiteral("key01"), {{}, {KEY_LEFTCTRL, KEY_LEFTALT, KEY_E}});
+    alpha.devices[0].layers[0].insert(QStringLiteral("key01"),
+                                      {{}, {KEY_LEFTCTRL, KEY_LEFTALT, KEY_E}});
     QVERIFY(store.save(alpha, alpha.revision));
     controller_->selectProfile(alphaId);
     QTRY_VERIFY(!controller_->pending());
@@ -457,7 +459,7 @@ void UiDemoTest::waitsForAcknowledgementAndRejectsWrongReply()
     QTRY_VERIFY(peer->canReadLine());
     auto request = QJsonDocument::fromJson(peer->readLine()).object();
     const auto reply = [&](const QJsonObject &data) {
-        const QJsonObject object{{QStringLiteral("version"), 3},
+        const QJsonObject object{{QStringLiteral("version"), 4},
                                  {QStringLiteral("id"), request.value(QStringLiteral("id"))},
                                  {QStringLiteral("ok"), true},
                                  {QStringLiteral("data"), data}};
@@ -488,11 +490,16 @@ void UiDemoTest::waitsForAcknowledgementAndRejectsWrongReply()
     request = QJsonDocument::fromJson(peer->readLine()).object();
     QCOMPARE(request.value(QStringLiteral("op")).toString(), QStringLiteral("profiles"));
     reply({{QStringLiteral("profiles"),
-            QJsonArray{QJsonObject{{QStringLiteral("id"), id},
-                                   {QStringLiteral("device"), QStringLiteral("razer-tartarus-v2")},
-                                   {QStringLiteral("name"), QStringLiteral("Alpha")},
-                                   {QStringLiteral("revision"), 1},
-                                   {QStringLiteral("thumbLayer"), false}}}}});
+            QJsonArray{QJsonObject{
+                {QStringLiteral("id"), id},
+                {QStringLiteral("name"), QStringLiteral("Alpha")},
+                {QStringLiteral("revision"), 1},
+                {QStringLiteral("devices"),
+                 QJsonArray{QJsonObject{
+                     {QStringLiteral("deviceId"), QStringLiteral("razer-tartarus-v2")},
+                     {QStringLiteral("specId"), QStringLiteral("razer-tartarus-v2")},
+                     {QStringLiteral("displayName"), QStringLiteral("Razer Tartarus V2")},
+                     {QStringLiteral("thumbLayer"), false}}}}}}}});
     QTRY_VERIFY(peer->canReadLine());
     request = QJsonDocument::fromJson(peer->readLine()).object();
     QCOMPARE(request.value(QStringLiteral("op")).toString(), QStringLiteral("devices"));
@@ -509,7 +516,7 @@ void UiDemoTest::waitsForAcknowledgementAndRejectsWrongReply()
     QVERIFY(client.pending());
     QVERIFY(client.selectedControl().isEmpty());
     QVERIFY(client.bindingLabel().isEmpty());
-    const QJsonObject wrong{{QStringLiteral("version"), 3},
+    const QJsonObject wrong{{QStringLiteral("version"), 4},
                             {QStringLiteral("id"), QStringLiteral("wrong-request")},
                             {QStringLiteral("ok"), false},
                             {QStringLiteral("error"), QStringLiteral("Unrelated reply")}};

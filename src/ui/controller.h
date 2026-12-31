@@ -211,7 +211,9 @@ class Controller : public QObject
     void clearPendingNavigation();
     QVariantMap deviceToVariantMap(const DiscoveredDevice &device) const;
     bool hasDevice(const QString &deviceId) const;
-    const DeviceSpec &currentSpec() const;
+    const DeviceEntry *selectedDevice() const;
+    DeviceEntry *selectedDevice(Profile &profile) const;
+    const DeviceSpec *currentSpec() const;
     bool isLayerControl(const QString &controlId) const;
 
     ServiceClient m_client;

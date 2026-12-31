@@ -433,8 +433,8 @@ class InstallTest : public QObject
         ProfileStore store(profilesDir);
         Profile saved = makeBlankProfile(QStringLiteral("11111111-1111-4111-8111-111111111111"),
                                          QStringLiteral("TopstepX"));
-        saved.layers[0][QStringLiteral("key01")] = {QStringLiteral("Break even"),
-                                                    {KEY_LEFTCTRL, KEY_LEFTALT, KEY_E}};
+        saved.devices[0].layers[0][QStringLiteral("key01")] = {QStringLiteral("Break even"),
+                                                               {KEY_LEFTCTRL, KEY_LEFTALT, KEY_E}};
         const auto rev = store.save(saved, 0);
         QVERIFY(rev);
         saved.revision = rev.value();

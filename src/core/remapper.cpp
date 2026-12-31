@@ -108,6 +108,24 @@ QString chordLabel(const QList<int> &chord)
     return names.join(QLatin1Char('+'));
 }
 
+Result<void> Remapper::activate(const DeviceEntry &entry)
+{
+    if (!m_held.isEmpty()) {
+        return Result<void>::failure(
+            ErrorCode::Conflict,
+            QStringLiteral("Release all held controls before changing profiles."));
+    }
+    const auto validation = validateDeviceEntry(entry);
+    if (!validation) {
+        return validation;
+    }
+
+    m_spec = findDeviceSpec(entry.specId);
+    m_entry = entry;
+    m_layer = 1;
+    return Result<void>::success();
+}
+
 Result<void> Remapper::activate(const Profile &profile)
 {
     if (!m_held.isEmpty()) {
@@ -120,21 +138,25 @@ Result<void> Remapper::activate(const Profile &profile)
         return validation;
     }
 
-    m_spec = findDeviceSpec(profile.device);
-    m_profile = profile;
-    m_layer = 1;
-    return Result<void>::success();
+    const DeviceEntry *target = profile.findSpec(defaultDeviceId());
+    if (!target) {
+        target = profile.primaryDevice();
+    }
+    return activate(*target);
 }
 
-bool Remapper::isActive() const { return m_profile.has_value(); }
+bool Remapper::isActive() const { return m_entry.has_value(); }
 
 int Remapper::activeLayer() const { return m_layer; }
 
 QStringList Remapper::heldControls() const
 {
     QStringList held;
-    if (!m_spec) {
+    if (!m_entry) {
         return held;
+    }
+    if (!m_spec) {
+        return m_held.keys();
     }
     held.reserve(m_held.size());
     for (const auto &control : m_spec->controls) {
@@ -152,17 +174,33 @@ Resolution Remapper::consume(const ControlEvent &event)
     Resolution result;
     result.control = event.control;
     result.layer = m_layer;
-    if (!m_profile || !m_spec) {
+    if (!m_entry) {
         result.error = QStringLiteral("No profile is active.");
         return result;
     }
 
-    const Control *specControl = findControl(*m_spec, event.control);
-    const auto &layer = m_profile->layers[static_cast<std::size_t>(m_layer - 1)];
+    const auto &layer = m_entry->layers[static_cast<std::size_t>(m_layer - 1)];
     const auto binding = layer.constFind(event.control);
-    if (!specControl || binding == layer.cend()) {
-        result.error = QStringLiteral("Unknown control.");
-        return result;
+    bool impulse = false;
+    Binding resolvedBinding{};
+
+    if (m_spec != nullptr) {
+        const Control *specControl = findControl(*m_spec, event.control);
+        if (!specControl || binding == layer.cend()) {
+            result.error = QStringLiteral("Unknown control.");
+            return result;
+        }
+        impulse = specControl->kind == ControlKind::Impulse;
+        resolvedBinding = binding.value();
+    } else {
+        if (!isValidGenericControlId(event.control)) {
+            result.error = QStringLiteral("Unknown control.");
+            return result;
+        }
+        impulse = isImpulseGenericControlId(event.control);
+        if (binding != layer.cend()) {
+            resolvedBinding = binding.value();
+        }
     }
 
     const auto held = m_held.find(event.control);
@@ -181,14 +219,13 @@ Resolution Remapper::consume(const ControlEvent &event)
         return result;
     }
 
-    const bool impulse = specControl->kind == ControlKind::Impulse;
     if (event.type != ControlEventType::Press && !impulse) {
         result.error = QStringLiteral("This control is not held.");
         return result;
     }
 
     result.valid = true;
-    if (m_profile->thumbLayer && !m_spec->layerControl.isEmpty() &&
+    if (m_spec != nullptr && m_entry->thumbLayer && !m_spec->layerControl.isEmpty() &&
         event.control == m_spec->layerControl) {
         m_layer = 2;
         result.layer = m_layer;
@@ -198,7 +235,7 @@ Resolution Remapper::consume(const ControlEvent &event)
         return result;
     }
 
-    result.chord = binding.value().chord;
+    result.chord = resolvedBinding.chord;
     result.blank = result.chord.isEmpty();
     result.label = chordLabel(result.chord);
     if (event.type == ControlEventType::Press) {

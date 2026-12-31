@@ -78,14 +78,14 @@ class UiProfilesActivationTest : public QObject
         ProfileStore store(profilesDir);
         Profile trading = makeBlankProfile(QStringLiteral("11111111-1111-4111-8111-111111111111"),
                                            QStringLiteral("TopstepX"));
-        trading.layers[0][QStringLiteral("key01")] = {QStringLiteral("Break even"),
-                                                      {KEY_LEFTCTRL, KEY_LEFTALT, KEY_E}};
+        trading.devices[0].layers[0][QStringLiteral("key01")] = {
+            QStringLiteral("Break even"), {KEY_LEFTCTRL, KEY_LEFTALT, KEY_E}};
         QVERIFY(store.save(trading, 0));
 
         Profile warcraft = makeBlankProfile(QStringLiteral("22222222-2222-4222-8222-222222222222"),
                                             QStringLiteral("Warcraft"));
-        warcraft.thumbLayer = true;
-        warcraft.layers[0][QStringLiteral("key01")] = {QStringLiteral("Heal"), {KEY_1}};
+        warcraft.devices[0].thumbLayer = true;
+        warcraft.devices[0].layers[0][QStringLiteral("key01")] = {QStringLiteral("Heal"), {KEY_1}};
         QVERIFY(store.save(warcraft, 0));
 
         auto portPtr = std::make_unique<FakeLiveUiPort>();

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QLatin1StringView>
 #include <QList>
 #include <QMap>
 #include <QString>
@@ -41,6 +42,9 @@ using ProfileId = QString;
 using Revision = qint64;
 
 inline constexpr Revision maxRevision = 9007199254740991;
+inline constexpr qsizetype maxProfileDevices = 8;
+inline constexpr qsizetype maxGenericControlsPerLayer = 64;
+inline constexpr QLatin1StringView genericSpecId{"generic"};
 
 enum class ErrorCode { Invalid, NotFound, Conflict, Io };
 
@@ -95,13 +99,68 @@ struct Binding {
     bool operator==(const Binding &) const = default;
 };
 
+struct DeviceEntry {
+    DeviceId deviceId;
+    DeviceId specId;
+    QString displayName;
+    bool thumbLayer = false;
+    std::array<QMap<ControlId, Binding>, 2> layers;
+
+    bool operator==(const DeviceEntry &) const = default;
+};
+
 struct Profile {
-    DeviceId device;
     ProfileId id;
     QString name;
     Revision revision = 0;
-    bool thumbLayer = false;
-    std::array<QMap<ControlId, Binding>, 2> layers;
+    QList<DeviceEntry> devices;
+
+    const DeviceEntry *findDevice(const DeviceId &deviceId) const
+    {
+        for (const auto &entry : devices) {
+            if (entry.deviceId == deviceId) {
+                return &entry;
+            }
+        }
+        return nullptr;
+    }
+
+    DeviceEntry *findDevice(const DeviceId &deviceId)
+    {
+        for (auto &entry : devices) {
+            if (entry.deviceId == deviceId) {
+                return &entry;
+            }
+        }
+        return nullptr;
+    }
+
+    const DeviceEntry *findSpec(const DeviceId &specId) const
+    {
+        for (const auto &entry : devices) {
+            if (entry.specId == specId) {
+                return &entry;
+            }
+        }
+        return nullptr;
+    }
+
+    DeviceEntry *findSpec(const DeviceId &specId)
+    {
+        for (auto &entry : devices) {
+            if (entry.specId == specId) {
+                return &entry;
+            }
+        }
+        return nullptr;
+    }
+
+    const DeviceEntry *primaryDevice() const
+    {
+        return devices.isEmpty() ? nullptr : &devices.first();
+    }
+
+    DeviceEntry *primaryDevice() { return devices.isEmpty() ? nullptr : &devices.first(); }
 
     bool operator==(const Profile &) const = default;
 };

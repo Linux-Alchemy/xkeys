@@ -217,20 +217,21 @@ class UiLayoutTest : public QObject
         ProfileStore store(profilesDir);
         Profile profile = makeBlankProfile(QStringLiteral("33333333-3333-4333-8333-333333333333"),
                                            QStringLiteral("TradingDesk"));
-        profile.thumbLayer = true;
-        profile.layers[0][QStringLiteral("key01")] = {QStringLiteral("Break even"),
-                                                      {KEY_LEFTCTRL, KEY_LEFTALT, KEY_E}};
-        profile.layers[0][QStringLiteral("key02")] = {
+        auto &device = profile.devices[0];
+        device.thumbLayer = true;
+        device.layers[0][QStringLiteral("key01")] = {QStringLiteral("Break even"),
+                                                     {KEY_LEFTCTRL, KEY_LEFTALT, KEY_E}};
+        device.layers[0][QStringLiteral("key02")] = {
             QStringLiteral(
                 "Flatten All Open Trading Positions Immediately On All Connected Accounts"),
             {KEY_LEFTSHIFT, KEY_F12}};
-        profile.layers[0][QStringLiteral("key05")] = {QString(), {KEY_SPACE}};
-        profile.layers[0][QStringLiteral("thumb")] = {QStringLiteral("Hidden Thumb Label"),
-                                                      {KEY_SPACE}};
-        profile.layers[0][QStringLiteral("dpadUp")] = {QStringLiteral("Zoom In"),
-                                                       {KEY_LEFTCTRL, KEY_EQUAL}};
-        profile.layers[1][QStringLiteral("key01")] = {QStringLiteral("Reverse Position"),
-                                                      {KEY_LEFTCTRL, KEY_LEFTALT, KEY_R}};
+        device.layers[0][QStringLiteral("key05")] = {QString(), {KEY_SPACE}};
+        device.layers[0][QStringLiteral("thumb")] = {QStringLiteral("Hidden Thumb Label"),
+                                                     {KEY_SPACE}};
+        device.layers[0][QStringLiteral("dpadUp")] = {QStringLiteral("Zoom In"),
+                                                      {KEY_LEFTCTRL, KEY_EQUAL}};
+        device.layers[1][QStringLiteral("key01")] = {QStringLiteral("Reverse Position"),
+                                                     {KEY_LEFTCTRL, KEY_LEFTALT, KEY_R}};
         QVERIFY(store.save(profile, 0));
 
         auto portPtr = std::make_unique<FakeLayoutPort>();

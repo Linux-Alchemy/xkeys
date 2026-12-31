@@ -379,9 +379,20 @@ std::optional<ServiceReply> ServiceClient::decodeReply(const Request &request,
             return std::nullopt;
         }
         if (operation == Operation::CreateProfile) {
-            auto blank = makeBlankProfile(reply.profile->id,
-                                          request.args.value(QStringLiteral("name")).toString(),
-                                          reply.profile->device);
+            Profile blank;
+            if (request.args.contains(QStringLiteral("devices"))) {
+                const auto devices =
+                    createDevicesFromJson(request.args.value(QStringLiteral("devices")));
+                if (!devices) {
+                    return std::nullopt;
+                }
+                blank = makeBlankProfile(reply.profile->id,
+                                         request.args.value(QStringLiteral("name")).toString(),
+                                         *devices);
+            } else {
+                blank = makeBlankProfile(reply.profile->id,
+                                         request.args.value(QStringLiteral("name")).toString());
+            }
             blank.revision = 1;
             if (*reply.profile != blank) {
                 return std::nullopt;

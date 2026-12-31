@@ -123,6 +123,7 @@ class LiveSession final : public Session
     std::optional<Profile> m_activeProfile;
     ipc::Mode m_activeIntent = ipc::Mode::Inactive;
     bool m_suspended = false;
+    bool m_editNeedsTartarus = false;
     ipc::Snapshot m_state;
     const QLocalSocket *m_owner = nullptr;
 };

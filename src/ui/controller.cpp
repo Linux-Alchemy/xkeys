@@ -65,6 +65,20 @@ QString accessDisplayLabel(AccessState access)
     }
     return QStringLiteral("No access");
 }
+
+bool profileMetadataMatchesDevice(const QVariantMap &profileMap, const DiscoveredDevice &device)
+{
+    const QVariantList devices = profileMap.value(QStringLiteral("devices")).toList();
+    for (const auto &item : devices) {
+        const QVariantMap devMap = item.toMap();
+        const QString entryDeviceId = devMap.value(QStringLiteral("deviceId")).toString();
+        if (entryDeviceId == device.id ||
+            (!device.specId.isEmpty() && entryDeviceId == device.specId)) {
+            return true;
+        }
+    }
+    return false;
+}
 } // namespace
 
 Controller::Controller(QObject *parent)
@@ -235,10 +249,11 @@ QString Controller::actionLabel() const
         m_selected->revision != m_snapshot.activeRevision) {
         return {};
     }
-    if (m_selected->thumbLayer && isLayerControl(m_resolution.control)) {
+    const auto *device = selectedDevice();
+    if (!device || (device->thumbLayer && isLayerControl(m_resolution.control))) {
         return {};
     }
-    return m_selected->layers.at(static_cast<std::size_t>(m_resolution.layer - 1))
+    return device->layers.at(static_cast<std::size_t>(m_resolution.layer - 1))
         .value(m_resolution.control)
         .label;
 }
@@ -278,20 +293,19 @@ QVariantMap Controller::inspectedDevice() const
 
 QVariantList Controller::inspectedDeviceProfiles() const
 {
-    QString specId;
+    const DiscoveredDevice *inspected = nullptr;
     for (const auto &device : m_devices) {
         if (device.id == m_inspectedDeviceId) {
-            specId = device.specId;
+            inspected = &device;
             break;
         }
     }
-    if (specId.isEmpty()) {
+    if (!inspected) {
         return {};
     }
     QVariantList filtered;
     for (const auto &entry : m_profiles) {
-        const auto map = entry.toMap();
-        if (map.value(QStringLiteral("device")).toString() == specId) {
+        if (profileMetadataMatchesDevice(entry.toMap(), *inspected)) {
             filtered.append(entry);
         }
     }
@@ -304,7 +318,11 @@ QString Controller::selectedProfileName() const
     return m_selected ? m_selected->name : QString{};
 }
 bool Controller::hasProfile() const { return m_selected.has_value(); }
-bool Controller::thumbLayer() const { return m_selected && m_selected->thumbLayer; }
+bool Controller::thumbLayer() const
+{
+    const auto *device = selectedDevice();
+    return device != nullptr && device->thumbLayer;
+}
 int Controller::editLayer() const { return m_editLayer; }
 QString Controller::activeProfileId() const { return m_snapshot.activeId; }
 QString Controller::activeProfileName() const { return m_snapshot.activeName; }
@@ -415,15 +433,16 @@ int Controller::recordingRemainingSeconds() const { return m_recording.remaining
 
 QVariantMap Controller::controlLabels() const
 {
-    if (!connected() || !m_selected) {
+    const auto *device = selectedDevice();
+    if (!connected() || !device) {
         return {};
     }
 
     const int layer = editing() || previewing() ? m_editLayer : m_snapshot.activeLayer;
-    const auto &bindings = m_selected->layers.at(static_cast<std::size_t>(layer - 1));
+    const auto &bindings = device->layers.at(static_cast<std::size_t>(layer - 1));
     QVariantMap labels;
     for (auto entry = bindings.cbegin(); entry != bindings.cend(); ++entry) {
-        const auto text = m_selected->thumbLayer && isLayerControl(entry.key())
+        const auto text = device->thumbLayer && isLayerControl(entry.key())
                               ? QStringLiteral("Layer 2")
                               : m_recording.savedChordLabel(entry.value().chord);
         labels.insert(entry.key(), text);
@@ -433,16 +452,17 @@ QVariantMap Controller::controlLabels() const
 
 QVariantMap Controller::controlActionLabels() const
 {
-    if (!connected() || !m_selected) {
+    const auto *device = selectedDevice();
+    if (!connected() || !device) {
         return {};
     }
 
     const int layer = editing() || previewing() ? m_editLayer : m_snapshot.activeLayer;
-    const auto &bindings = m_selected->layers.at(static_cast<std::size_t>(layer - 1));
+    const auto &bindings = device->layers.at(static_cast<std::size_t>(layer - 1));
     QVariantMap labels;
     for (auto entry = bindings.cbegin(); entry != bindings.cend(); ++entry) {
         if (!entry.value().label.isEmpty() &&
-            !(m_selected->thumbLayer && isLayerControl(entry.key()))) {
+            !(device->thumbLayer && isLayerControl(entry.key()))) {
             labels.insert(entry.key(), entry.value().label);
         }
     }
@@ -459,8 +479,10 @@ void Controller::setConflictAcknowledged(bool acknowledged)
 
 void Controller::beginEdit(const QString &controlId, int layer)
 {
-    if (!canChange() || !editing() || m_recording.state() == RecordingSession::State::Draft ||
-        !knownControl(controlId) || layer != m_editLayer) {
+    const auto *device = selectedDevice();
+    if (!canChange() || !editing() || !device ||
+        m_recording.state() == RecordingSession::State::Draft ||
+        !validControlForDevice(*device, controlId) || layer != m_editLayer) {
         return;
     }
 
@@ -474,8 +496,9 @@ void Controller::beginEdit(const QString &controlId, int layer)
 
 void Controller::recordAgain()
 {
-    if (!canChange() || !editing() || !knownControl(m_editControl) || !recordingAvailable() ||
-        (thumbLayer() && isLayerControl(m_editControl))) {
+    const auto *device = selectedDevice();
+    if (!canChange() || !editing() || !device || !validControlForDevice(*device, m_editControl) ||
+        !recordingAvailable() || (thumbLayer() && isLayerControl(m_editControl))) {
         return;
     }
     m_recording.startRecording(*m_selected, m_editControl, m_editLayer, draftActionLabel());
@@ -517,20 +540,37 @@ void Controller::cancelDraft()
     }
 }
 
-const DeviceSpec &Controller::currentSpec() const
+const DeviceEntry *Controller::selectedDevice() const
 {
-    if (m_selected) {
-        if (const auto *spec = findDeviceSpec(m_selected->device)) {
-            return *spec;
-        }
+    if (!m_selected) {
+        return nullptr;
     }
-    return tartarusV2Spec();
+    if (const auto *tartarus = m_selected->findSpec(defaultDeviceId())) {
+        return tartarus;
+    }
+    return m_selected->primaryDevice();
+}
+
+DeviceEntry *Controller::selectedDevice(Profile &profile) const
+{
+    if (auto *tartarus = profile.findSpec(defaultDeviceId())) {
+        return tartarus;
+    }
+    return profile.primaryDevice();
+}
+
+const DeviceSpec *Controller::currentSpec() const
+{
+    if (const auto *device = selectedDevice()) {
+        return findDeviceSpec(device->specId);
+    }
+    return nullptr;
 }
 
 bool Controller::isLayerControl(const QString &controlId) const
 {
-    const auto &spec = currentSpec();
-    return !spec.layerControl.isEmpty() && controlId == spec.layerControl;
+    const auto *spec = currentSpec();
+    return spec != nullptr && !spec->layerControl.isEmpty() && controlId == spec->layerControl;
 }
 
 QVariantList Controller::controls() const
@@ -711,8 +751,11 @@ void Controller::setThumbLayer(bool enabled)
     if (canChange() && editing()) {
         m_recording.discard();
         auto profile = *m_selected;
-        profile.thumbLayer = enabled;
-        saveProfile(profile);
+        if (auto *device = selectedDevice(profile);
+            device && (!enabled || supportsThumbLayer(*device))) {
+            device->thumbLayer = enabled;
+            saveProfile(profile);
+        }
     }
 }
 
@@ -811,9 +854,21 @@ void Controller::handleReply(const ServiceReply &reply)
         enriched.reserve(reply.profiles->size());
         for (const auto &entry : *reply.profiles) {
             QVariantMap map = entry.toMap();
-            const QString deviceId = map.value(QStringLiteral("device")).toString();
-            const auto *spec = findDeviceSpec(deviceId);
-            map.insert(QStringLiteral("deviceName"), spec ? spec->name : deviceId);
+            const QVariantList devices = map.value(QStringLiteral("devices")).toList();
+            QStringList names;
+            names.reserve(devices.size());
+            bool anyThumbLayer = false;
+            for (const auto &deviceItem : devices) {
+                const QVariantMap devMap = deviceItem.toMap();
+                const QString displayName = devMap.value(QStringLiteral("displayName")).toString();
+                if (!displayName.isEmpty()) {
+                    names.append(displayName);
+                }
+                anyThumbLayer =
+                    anyThumbLayer || devMap.value(QStringLiteral("thumbLayer")).toBool();
+            }
+            map.insert(QStringLiteral("deviceName"), names.join(QStringLiteral(" + ")));
+            map.insert(QStringLiteral("thumbLayer"), anyThumbLayer);
             enriched.append(std::move(map));
         }
         m_profiles = std::move(enriched);
@@ -1012,8 +1067,10 @@ void Controller::updateBinding(const Binding &binding)
     }
     m_recording.discard();
     auto profile = *m_selected;
-    profile.layers.at(static_cast<std::size_t>(m_editLayer - 1)).insert(m_editControl, binding);
-    saveProfile(profile);
+    if (auto *device = selectedDevice(profile)) {
+        device->layers.at(static_cast<std::size_t>(m_editLayer - 1)).insert(m_editControl, binding);
+        saveProfile(profile);
+    }
 }
 
 void Controller::saveProfile(const Profile &profile)
@@ -1024,7 +1081,11 @@ void Controller::saveProfile(const Profile &profile)
 
 Binding Controller::editBinding() const
 {
-    return m_selected->layers.at(static_cast<std::size_t>(m_editLayer - 1)).value(m_editControl);
+    const auto *device = selectedDevice();
+    if (!device) {
+        return {};
+    }
+    return device->layers.at(static_cast<std::size_t>(m_editLayer - 1)).value(m_editControl);
 }
 
 QJsonObject Controller::selectedVersion() const
@@ -1071,11 +1132,9 @@ bool Controller::hasDevice(const QString &deviceId) const
 QVariantMap Controller::deviceToVariantMap(const DiscoveredDevice &device) const
 {
     int profileCount = 0;
-    if (!device.specId.isEmpty()) {
-        for (const auto &entry : m_profiles) {
-            if (entry.toMap().value(QStringLiteral("device")).toString() == device.specId) {
-                ++profileCount;
-            }
+    for (const auto &entry : m_profiles) {
+        if (profileMetadataMatchesDevice(entry.toMap(), device)) {
+            ++profileCount;
         }
     }
     return {

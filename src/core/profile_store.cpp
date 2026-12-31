@@ -29,7 +29,8 @@ namespace xkeys
 
 namespace
 {
-constexpr int profileVersion = 2;
+constexpr int profileVersion = 3;
+constexpr int legacyProfileVersion = 2;
 constexpr qsizetype maxTextLength = 80;
 constexpr qsizetype maxChordLength = 16;
 constexpr qsizetype maxProfiles = 128;
@@ -40,16 +41,20 @@ bool validId(const ProfileId &id)
     return QUuid::fromString(id).toString(QUuid::WithoutBraces) == id;
 }
 
-bool validText(const QString &text)
+bool validText(const QString &text, qsizetype maxLength = maxTextLength)
 {
     if (!text.isValidUtf16()) {
         return false;
     }
     const auto codepoints = text.toUcs4();
-    return codepoints.size() <= maxTextLength &&
-           std::ranges::none_of(codepoints, [](char32_t code) {
+    return codepoints.size() <= maxLength && std::ranges::none_of(codepoints, [](char32_t code) {
                return QChar::category(code) == QChar::Other_Control;
            });
+}
+
+bool validDeviceDisplayName(const QString &name)
+{
+    return !name.isEmpty() && name == name.trimmed() && validText(name, maxDeviceNameLength);
 }
 
 QString bindingError(const Binding &binding)
@@ -84,6 +89,119 @@ QString bindingError(const Binding &binding)
         }
     }
     return {};
+}
+
+Result<Binding> parseBindingJson(const QJsonValue &entryValue, std::size_t layerIndex,
+                                 const ControlId &controlId)
+{
+    if (!entryValue.isObject()) {
+        return Result<Binding>::failure(ErrorCode::Invalid,
+                                        QStringLiteral("Invalid binding in layer %1, control %2.")
+                                            .arg(layerIndex + 1)
+                                            .arg(controlId));
+    }
+    const QJsonObject entry = entryValue.toObject();
+    const auto label = entry.value(QStringLiteral("label"));
+    const auto keys = entry.value(QStringLiteral("keys"));
+    if (entry.size() != 2 || !label.isString() || !keys.isArray() ||
+        keys.toArray().size() > maxChordLength) {
+        return Result<Binding>::failure(ErrorCode::Invalid,
+                                        QStringLiteral("Invalid binding in layer %1, control %2.")
+                                            .arg(layerIndex + 1)
+                                            .arg(controlId));
+    }
+    Binding binding;
+    binding.label = label.toString();
+    const QJsonArray keyArray = keys.toArray();
+    for (const auto code : keyArray) {
+        binding.chord.append(code.toInt(-1));
+    }
+    return Result<Binding>::success(std::move(binding));
+}
+
+Result<std::array<QMap<ControlId, Binding>, 2>> parseLayersJson(const QJsonArray &layerArray,
+                                                                const DeviceSpec *spec)
+{
+    using LayersResult = Result<std::array<QMap<ControlId, Binding>, 2>>;
+    std::array<QMap<ControlId, Binding>, 2> parsedLayers;
+    if (layerArray.size() != static_cast<qsizetype>(parsedLayers.size())) {
+        return LayersResult::failure(ErrorCode::Invalid,
+                                     QStringLiteral("A device entry must contain two layers."));
+    }
+
+    for (std::size_t index = 0; index < parsedLayers.size(); ++index) {
+        const auto layerValue = layerArray.at(static_cast<qsizetype>(index));
+        if (!layerValue.isObject()) {
+            return LayersResult::failure(
+                ErrorCode::Invalid,
+                QStringLiteral("Layer %1 must be a JSON object.").arg(index + 1));
+        }
+        const QJsonObject controls = layerValue.toObject();
+        if (spec != nullptr) {
+            if (controls.size() != spec->controls.size()) {
+                return LayersResult::failure(
+                    ErrorCode::Invalid,
+                    QStringLiteral("Layer %1 must contain every known control exactly once.")
+                        .arg(index + 1));
+            }
+            for (const auto &control : spec->controls) {
+                if (!controls.contains(control.id)) {
+                    return LayersResult::failure(ErrorCode::Invalid,
+                                                 QStringLiteral("Layer %1 is missing control %2.")
+                                                     .arg(index + 1)
+                                                     .arg(control.id));
+                }
+                auto binding = parseBindingJson(controls.value(control.id), index, control.id);
+                if (!binding) {
+                    return LayersResult::failure(binding.error().code, binding.error().message);
+                }
+                parsedLayers[index].insert(control.id, binding.value());
+            }
+        } else {
+            if (controls.size() > maxGenericControlsPerLayer) {
+                return LayersResult::failure(
+                    ErrorCode::Invalid,
+                    QStringLiteral("Layer %1 exceeds the maximum of %2 generic controls.")
+                        .arg(index + 1)
+                        .arg(maxGenericControlsPerLayer));
+            }
+            for (auto it = controls.constBegin(); it != controls.constEnd(); ++it) {
+                const ControlId controlId = it.key();
+                if (!isValidGenericControlId(controlId)) {
+                    return LayersResult::failure(
+                        ErrorCode::Invalid,
+                        QStringLiteral("Layer %1 contains an invalid generic control ID %2.")
+                            .arg(index + 1)
+                            .arg(controlId));
+                }
+                auto binding = parseBindingJson(it.value(), index, controlId);
+                if (!binding) {
+                    return LayersResult::failure(binding.error().code, binding.error().message);
+                }
+                parsedLayers[index].insert(controlId, binding.value());
+            }
+        }
+    }
+    return LayersResult::success(std::move(parsedLayers));
+}
+
+QJsonArray layersToJson(const std::array<QMap<ControlId, Binding>, 2> &layers)
+{
+    QJsonArray result;
+    for (const auto &layer : layers) {
+        QJsonObject controls;
+        for (auto binding = layer.cbegin(); binding != layer.cend(); ++binding) {
+            QJsonArray keys;
+            for (const int code : binding.value().chord) {
+                keys.append(code);
+            }
+            controls.insert(binding.key(),
+                            QJsonObject{{QStringLiteral("label"), binding.value().label},
+                                        {QStringLiteral("keys"), keys}});
+        }
+        result.append(controls);
+    }
+    return result;
 }
 
 class FdGuard
@@ -355,29 +473,48 @@ Result<void> lockStore(QLockFile &lock)
 }
 } // namespace
 
-Profile makeBlankProfile(const ProfileId &id, const QString &name, const DeviceId &device)
+DeviceEntry makeBlankDeviceEntry(const DeviceId &deviceId, const DeviceId &specId,
+                                 const QString &displayName)
 {
-    Profile profile;
-    profile.device = device;
-    profile.id = id;
-    profile.name = name;
-    if (const auto *spec = findDeviceSpec(device)) {
-        for (auto &layer : profile.layers) {
+    DeviceEntry entry;
+    entry.deviceId = deviceId;
+    entry.specId = specId;
+    entry.displayName = displayName;
+    entry.thumbLayer = false;
+    if (const auto *spec = findDeviceSpec(specId)) {
+        for (auto &layer : entry.layers) {
             for (const auto &control : spec->controls) {
                 layer.insert(control.id, Binding{});
             }
         }
     }
+    return entry;
+}
+
+Profile makeBlankProfile(const ProfileId &id, const QString &name, const DeviceId &device)
+{
+    if (const auto *spec = findDeviceSpec(device)) {
+        return makeBlankProfile(id, name,
+                                QList<DeviceEntry>{
+                                    makeBlankDeviceEntry(spec->id, spec->id, spec->name),
+                                });
+    }
+    return makeBlankProfile(
+        id, name, QList<DeviceEntry>{makeBlankDeviceEntry(device, QString(genericSpecId), device)});
+}
+
+Profile makeBlankProfile(const ProfileId &id, const QString &name, QList<DeviceEntry> devices)
+{
+    Profile profile;
+    profile.id = id;
+    profile.name = name;
+    profile.revision = 0;
+    profile.devices = std::move(devices);
     return profile;
 }
 
-Result<void> validateProfileIdentity(const DeviceId &device, const ProfileId &id,
-                                     const QString &name, Revision revision)
+Result<void> validateProfileIdentity(const ProfileId &id, const QString &name, Revision revision)
 {
-    if (!findDeviceSpec(device)) {
-        return Result<void>::failure(ErrorCode::Invalid,
-                                     QStringLiteral("Unsupported profile device."));
-    }
     if (!validId(id)) {
         return Result<void>::failure(ErrorCode::Invalid,
                                      QStringLiteral("Profile ID must be a lowercase UUID."));
@@ -395,6 +532,107 @@ Result<void> validateProfileIdentity(const DeviceId &device, const ProfileId &id
     return Result<void>::success();
 }
 
+Result<void> validateDeviceDescriptor(const DeviceId &deviceId, const DeviceId &specId,
+                                      const QString &displayName, bool thumbLayer)
+{
+    if (!isValidProfileDeviceId(deviceId)) {
+        return Result<void>::failure(ErrorCode::Invalid,
+                                     QStringLiteral("Unsupported profile device ID."));
+    }
+    const auto *spec = findDeviceSpec(specId);
+    const bool isGeneric = specId == genericSpecId;
+    if (spec == nullptr && !isGeneric) {
+        return Result<void>::failure(ErrorCode::Invalid,
+                                     QStringLiteral("Unsupported device spec ID."));
+    }
+    if (findDeviceSpec(deviceId) != nullptr && specId != deviceId) {
+        return Result<void>::failure(
+            ErrorCode::Invalid,
+            QStringLiteral("A registered spec device ID must match its spec ID."));
+    }
+    if (!validDeviceDisplayName(displayName)) {
+        return Result<void>::failure(
+            ErrorCode::Invalid,
+            QStringLiteral("Use a trimmed device display name of 1 to 128 characters "
+                           "without control characters."));
+    }
+    if (isGeneric) {
+        if (thumbLayer) {
+            return Result<void>::failure(
+                ErrorCode::Invalid,
+                QStringLiteral("Generic devices do not support a thumb layer control."));
+        }
+    } else if (thumbLayer && spec->layerControl.isEmpty()) {
+        return Result<void>::failure(
+            ErrorCode::Invalid,
+            QStringLiteral("This device does not support a thumb layer control."));
+    }
+    return Result<void>::success();
+}
+
+Result<void> validateDeviceEntry(const DeviceEntry &entry)
+{
+    const auto descriptor =
+        validateDeviceDescriptor(entry.deviceId, entry.specId, entry.displayName, entry.thumbLayer);
+    if (!descriptor) {
+        return descriptor;
+    }
+
+    const auto *spec = findDeviceSpec(entry.specId);
+    for (std::size_t index = 0; index < entry.layers.size(); ++index) {
+        const auto &layer = entry.layers[index];
+        if (spec != nullptr) {
+            if (layer.size() != spec->controls.size()) {
+                return Result<void>::failure(
+                    ErrorCode::Invalid,
+                    QStringLiteral("Layer %1 must contain every known control exactly once.")
+                        .arg(index + 1));
+            }
+            for (const auto &control : spec->controls) {
+                const auto binding = layer.constFind(control.id);
+                if (binding == layer.cend()) {
+                    return Result<void>::failure(ErrorCode::Invalid,
+                                                 QStringLiteral("Layer %1 is missing control %2.")
+                                                     .arg(index + 1)
+                                                     .arg(control.id));
+                }
+                const QString error = bindingError(binding.value());
+                if (!error.isEmpty()) {
+                    return Result<void>::failure(ErrorCode::Invalid,
+                                                 QStringLiteral("Layer %1, control %2. %3")
+                                                     .arg(index + 1)
+                                                     .arg(control.id, error));
+                }
+            }
+        } else {
+            if (layer.size() > maxGenericControlsPerLayer) {
+                return Result<void>::failure(
+                    ErrorCode::Invalid,
+                    QStringLiteral("Layer %1 exceeds the maximum of %2 generic controls.")
+                        .arg(index + 1)
+                        .arg(maxGenericControlsPerLayer));
+            }
+            for (auto it = layer.cbegin(); it != layer.cend(); ++it) {
+                if (!isValidGenericControlId(it.key())) {
+                    return Result<void>::failure(
+                        ErrorCode::Invalid,
+                        QStringLiteral("Layer %1 contains an invalid generic control ID %2.")
+                            .arg(index + 1)
+                            .arg(it.key()));
+                }
+                const QString error = bindingError(it.value());
+                if (!error.isEmpty()) {
+                    return Result<void>::failure(ErrorCode::Invalid,
+                                                 QStringLiteral("Layer %1, control %2. %3")
+                                                     .arg(index + 1)
+                                                     .arg(it.key(), error));
+                }
+            }
+        }
+    }
+    return Result<void>::success();
+}
+
 Result<void> validateBinding(const Binding &binding)
 {
     const QString error = bindingError(binding);
@@ -406,35 +644,27 @@ Result<void> validateBinding(const Binding &binding)
 
 Result<void> validateProfile(const Profile &profile)
 {
-    const auto identity =
-        validateProfileIdentity(profile.device, profile.id, profile.name, profile.revision);
+    const auto identity = validateProfileIdentity(profile.id, profile.name, profile.revision);
     if (!identity) {
         return identity;
     }
-    const auto *spec = findDeviceSpec(profile.device);
-    for (std::size_t index = 0; index < profile.layers.size(); ++index) {
-        const auto &layer = profile.layers[index];
-        if (layer.size() != spec->controls.size()) {
+    if (profile.devices.isEmpty() || profile.devices.size() > maxProfileDevices) {
+        return Result<void>::failure(
+            ErrorCode::Invalid, QStringLiteral("A profile must contain between 1 and %1 devices.")
+                                    .arg(maxProfileDevices));
+    }
+
+    QSet<DeviceId> seenDevices;
+    for (const auto &entry : profile.devices) {
+        if (seenDevices.contains(entry.deviceId)) {
             return Result<void>::failure(
                 ErrorCode::Invalid,
-                QStringLiteral("Layer %1 must contain every known control exactly once.")
-                    .arg(index + 1));
+                QStringLiteral("Duplicate device %1 in profile.").arg(entry.deviceId));
         }
-        for (const auto &control : spec->controls) {
-            const auto binding = layer.constFind(control.id);
-            if (binding == layer.cend()) {
-                return Result<void>::failure(ErrorCode::Invalid,
-                                             QStringLiteral("Layer %1 is missing control %2.")
-                                                 .arg(index + 1)
-                                                 .arg(control.id));
-            }
-            const QString error = bindingError(binding.value());
-            if (!error.isEmpty()) {
-                return Result<void>::failure(ErrorCode::Invalid,
-                                             QStringLiteral("Layer %1, control %2. %3")
-                                                 .arg(index + 1)
-                                                 .arg(control.id, error));
-            }
+        seenDevices.insert(entry.deviceId);
+        const auto validEntry = validateDeviceEntry(entry);
+        if (!validEntry) {
+            return validEntry;
         }
     }
     return Result<void>::success();
@@ -442,92 +672,136 @@ Result<void> validateProfile(const Profile &profile)
 
 QJsonObject profileToJson(const Profile &profile)
 {
-    QJsonArray layers;
-    for (const auto &layer : profile.layers) {
-        QJsonObject controls;
-        for (auto binding = layer.cbegin(); binding != layer.cend(); ++binding) {
-            QJsonArray keys;
-            for (const int code : binding.value().chord) {
-                keys.append(code);
-            }
-            controls.insert(binding.key(),
-                            QJsonObject{{QStringLiteral("label"), binding.value().label},
-                                        {QStringLiteral("keys"), keys}});
-        }
-        layers.append(controls);
+    QJsonArray devices;
+    for (const auto &entry : profile.devices) {
+        devices.append(QJsonObject{{QStringLiteral("deviceId"), entry.deviceId},
+                                   {QStringLiteral("specId"), entry.specId},
+                                   {QStringLiteral("displayName"), entry.displayName},
+                                   {QStringLiteral("thumbLayer"), entry.thumbLayer},
+                                   {QStringLiteral("layers"), layersToJson(entry.layers)}});
     }
     return {{QStringLiteral("version"), profileVersion},
-            {QStringLiteral("device"), profile.device},
             {QStringLiteral("id"), profile.id},
             {QStringLiteral("name"), profile.name},
             {QStringLiteral("revision"), profile.revision},
-            {QStringLiteral("thumbLayer"), profile.thumbLayer},
-            {QStringLiteral("layers"), layers}};
+            {QStringLiteral("devices"), devices}};
 }
 
 Result<Profile> profileFromJson(const QJsonObject &object)
 {
-    if (object.value(QStringLiteral("version")) != profileVersion) {
+    const auto versionValue = object.value(QStringLiteral("version"));
+    if (versionValue == legacyProfileVersion) {
+        const auto device = object.value(QStringLiteral("device"));
+        const auto id = object.value(QStringLiteral("id"));
+        const auto name = object.value(QStringLiteral("name"));
+        const auto revision = object.value(QStringLiteral("revision"));
+        const auto thumbLayer = object.value(QStringLiteral("thumbLayer"));
+        const auto layers = object.value(QStringLiteral("layers"));
+        if (object.size() != 7 || !device.isString() || !id.isString() || !name.isString() ||
+            !revision.isDouble() || !thumbLayer.isBool() || !layers.isArray()) {
+            return Result<Profile>::failure(ErrorCode::Invalid,
+                                            QStringLiteral("Invalid profile fields."));
+        }
+        const auto *spec = findDeviceSpec(device.toString());
+        if (!spec) {
+            return Result<Profile>::failure(ErrorCode::Invalid,
+                                            QStringLiteral("Unsupported profile device."));
+        }
+
+        auto parsedLayers = parseLayersJson(layers.toArray(), spec);
+        if (!parsedLayers) {
+            return Result<Profile>::failure(parsedLayers.error().code,
+                                            parsedLayers.error().message);
+        }
+
+        DeviceEntry entry;
+        entry.deviceId = spec->id;
+        entry.specId = spec->id;
+        entry.displayName = spec->name;
+        entry.thumbLayer = thumbLayer.toBool();
+        entry.layers = std::move(parsedLayers.value());
+
+        Profile profile;
+        profile.id = id.toString();
+        profile.name = name.toString();
+        profile.revision = revision.toInteger(-1);
+        profile.devices.append(std::move(entry));
+
+        const auto validation = validateProfile(profile);
+        if (!validation) {
+            return Result<Profile>::failure(validation.error().code, validation.error().message);
+        }
+        return Result<Profile>::success(std::move(profile));
+    }
+
+    if (versionValue != profileVersion) {
         return Result<Profile>::failure(ErrorCode::Invalid,
                                         QStringLiteral("Unsupported profile schema version."));
     }
-    const auto device = object.value(QStringLiteral("device"));
+
     const auto id = object.value(QStringLiteral("id"));
     const auto name = object.value(QStringLiteral("name"));
     const auto revision = object.value(QStringLiteral("revision"));
-    const auto thumbLayer = object.value(QStringLiteral("thumbLayer"));
-    const auto layers = object.value(QStringLiteral("layers"));
-    if (object.size() != 7 || !device.isString() || !id.isString() || !name.isString() ||
-        !revision.isDouble() || !thumbLayer.isBool() || !layers.isArray()) {
+    const auto devicesValue = object.value(QStringLiteral("devices"));
+    if (object.size() != 5 || !id.isString() || !name.isString() || !revision.isDouble() ||
+        !devicesValue.isArray()) {
         return Result<Profile>::failure(ErrorCode::Invalid,
                                         QStringLiteral("Invalid profile fields."));
     }
-    const auto *spec = findDeviceSpec(device.toString());
-    if (!spec) {
-        return Result<Profile>::failure(ErrorCode::Invalid,
-                                        QStringLiteral("Unsupported profile device."));
+
+    const QJsonArray devicesArray = devicesValue.toArray();
+    if (devicesArray.isEmpty() || devicesArray.size() > maxProfileDevices) {
+        return Result<Profile>::failure(
+            ErrorCode::Invalid, QStringLiteral("A profile must contain between 1 and %1 devices.")
+                                    .arg(maxProfileDevices));
     }
 
     Profile profile;
-    profile.device = spec->id;
     profile.id = id.toString();
     profile.name = name.toString();
     profile.revision = revision.toInteger(-1);
-    profile.thumbLayer = thumbLayer.toBool();
-    const QJsonArray layerArray = layers.toArray();
-    if (layerArray.size() != static_cast<qsizetype>(profile.layers.size())) {
-        return Result<Profile>::failure(
-            ErrorCode::Invalid, QStringLiteral("A profile must contain exactly two layers."));
-    }
+    profile.devices.reserve(devicesArray.size());
 
-    for (std::size_t index = 0; index < profile.layers.size(); ++index) {
-        const auto layer = layerArray.at(static_cast<qsizetype>(index));
-        if (!layer.isObject() || layer.toObject().size() != spec->controls.size()) {
-            return Result<Profile>::failure(
-                ErrorCode::Invalid,
-                QStringLiteral("Layer %1 must contain every known control exactly once.")
-                    .arg(index + 1));
+    for (const auto deviceValue : devicesArray) {
+        if (!deviceValue.isObject()) {
+            return Result<Profile>::failure(ErrorCode::Invalid,
+                                            QStringLiteral("Invalid profile device entry."));
         }
-        const auto controls = layer.toObject();
-        for (const auto &control : spec->controls) {
-            const auto entry = controls.value(control.id).toObject();
-            const auto label = entry.value(QStringLiteral("label"));
-            const auto keys = entry.value(QStringLiteral("keys"));
-            if (entry.size() != 2 || !label.isString() || !keys.isArray() ||
-                keys.toArray().size() > maxChordLength) {
-                return Result<Profile>::failure(
-                    ErrorCode::Invalid, QStringLiteral("Invalid binding in layer %1, control %2.")
-                                            .arg(index + 1)
-                                            .arg(control.id));
-            }
-            Binding binding;
-            binding.label = label.toString();
-            const QJsonArray keyArray = keys.toArray();
-            for (const auto code : keyArray) {
-                binding.chord.append(code.toInt(-1));
-            }
-            profile.layers[index].insert(control.id, binding);
+        const QJsonObject devObj = deviceValue.toObject();
+        const auto deviceIdVal = devObj.value(QStringLiteral("deviceId"));
+        const auto specIdVal = devObj.value(QStringLiteral("specId"));
+        const auto displayNameVal = devObj.value(QStringLiteral("displayName"));
+        const auto thumbLayerVal = devObj.value(QStringLiteral("thumbLayer"));
+        const auto layersVal = devObj.value(QStringLiteral("layers"));
+        if (devObj.size() != 5 || !deviceIdVal.isString() || !specIdVal.isString() ||
+            !displayNameVal.isString() || !thumbLayerVal.isBool() || !layersVal.isArray()) {
+            return Result<Profile>::failure(ErrorCode::Invalid,
+                                            QStringLiteral("Invalid profile device entry fields."));
         }
+
+        const DeviceId deviceId = deviceIdVal.toString();
+        const DeviceId specId = specIdVal.toString();
+        const QString displayName = displayNameVal.toString();
+        const bool thumbLayer = thumbLayerVal.toBool();
+        const auto descriptor = validateDeviceDescriptor(deviceId, specId, displayName, thumbLayer);
+        if (!descriptor) {
+            return Result<Profile>::failure(descriptor.error().code, descriptor.error().message);
+        }
+
+        const auto *spec = findDeviceSpec(specId);
+        auto parsedLayers = parseLayersJson(layersVal.toArray(), spec);
+        if (!parsedLayers) {
+            return Result<Profile>::failure(parsedLayers.error().code,
+                                            parsedLayers.error().message);
+        }
+
+        DeviceEntry entry;
+        entry.deviceId = deviceId;
+        entry.specId = specId;
+        entry.displayName = displayName;
+        entry.thumbLayer = thumbLayer;
+        entry.layers = std::move(parsedLayers.value());
+        profile.devices.append(std::move(entry));
     }
 
     const auto validation = validateProfile(profile);
@@ -726,10 +1000,6 @@ Result<Revision> ProfileStore::save(const Profile &profile, Revision expected)
             ErrorCode::Conflict,
             QStringLiteral("The saved profile changed. Reload it and try again."));
     }
-    if (current != profiles.value().cend() && current->device != profile.device) {
-        return Result<Revision>::failure(
-            ErrorCode::Invalid, QStringLiteral("A saved profile cannot change its device type."));
-    }
     if (expected == 0 && profiles.value().size() == maxProfiles) {
         return Result<Revision>::failure(
             ErrorCode::Conflict,
@@ -745,6 +1015,11 @@ Result<Revision> ProfileStore::save(const Profile &profile, Revision expected)
     Profile updated = profile;
     updated.revision = expected + 1;
     const QByteArray bytes = QJsonDocument(profileToJson(updated)).toJson(QJsonDocument::Compact);
+    if (bytes.size() > maxProfileBytes) {
+        return Result<Revision>::failure(
+            ErrorCode::Invalid,
+            QStringLiteral("The serialized profile exceeds the 256 KiB size limit."));
+    }
     const QString writeError = atomicWritePrivateFile(profilePath(profile.id), bytes);
     if (!writeError.isEmpty()) {
         return Result<Revision>::failure(

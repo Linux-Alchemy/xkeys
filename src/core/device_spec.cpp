@@ -1,9 +1,74 @@
 #include "device_spec.h"
 
+#include <QStringView>
+
 #include <algorithm>
+#include <array>
 
 namespace xkeys
 {
+
+namespace
+{
+
+constexpr int maxDiscoveredCollisionSuffix = 64;
+constexpr qsizetype maxGenericRoleLength = 16;
+constexpr int maxGenericControlCode = 65535;
+
+bool isLowerAsciiLetter(QChar ch) { return ch >= u'a' && ch <= u'z'; }
+
+bool isAsciiDigit(QChar ch) { return ch >= u'0' && ch <= u'9'; }
+
+bool isLowerHex(QStringView view, qsizetype expectedLength)
+{
+    if (view.size() != expectedLength) {
+        return false;
+    }
+    return std::ranges::all_of(
+        view, [](QChar ch) { return isAsciiDigit(ch) || (ch >= u'a' && ch <= u'f'); });
+}
+
+bool parseCanonicalDecimalRange(QStringView view, int minValue, int maxValue)
+{
+    if (view.isEmpty() || view.first() < u'1' || view.first() > u'9' || view.size() > 6) {
+        return false;
+    }
+    int value = 0;
+    for (const QChar ch : view) {
+        if (!isAsciiDigit(ch)) {
+            return false;
+        }
+        value = value * 10 + (ch.unicode() - u'0');
+        if (value > maxValue) {
+            return false;
+        }
+    }
+    return value >= minValue && value <= maxValue;
+}
+
+template <std::size_t N>
+bool splitExact(QStringView view, QChar sep, std::array<QStringView, N> &parts,
+                std::size_t &countOut, std::size_t minParts)
+{
+    qsizetype start = 0;
+    std::size_t count = 0;
+    while (true) {
+        if (count >= N) {
+            return false;
+        }
+        const qsizetype pos = view.indexOf(sep, start);
+        if (pos < 0) {
+            parts[count++] = view.sliced(start);
+            break;
+        }
+        parts[count++] = view.sliced(start, pos - start);
+        start = pos + 1;
+    }
+    countOut = count;
+    return count >= minParts && count <= N;
+}
+
+} // namespace
 
 DeviceId defaultDeviceId() { return QStringLiteral("razer-tartarus-v2"); }
 
@@ -49,6 +114,88 @@ bool knownControl(const DeviceId &device, const ControlId &id)
 {
     const auto *spec = findDeviceSpec(device);
     return spec != nullptr && findControl(*spec, id) != nullptr;
+}
+
+bool isValidGenericControlId(const ControlId &id)
+{
+    std::array<QStringView, 4> parts{};
+    std::size_t count = 0;
+    if (!splitExact(QStringView(id), u':', parts, count, 4) || count != 4) {
+        return false;
+    }
+    if (parts[0] != QLatin1StringView("ev")) {
+        return false;
+    }
+
+    const QStringView role = parts[1];
+    if (role.isEmpty() || role.size() > maxGenericRoleLength || !isLowerAsciiLetter(role.first())) {
+        return false;
+    }
+    const bool roleOk = std::ranges::all_of(role.sliced(1), [](QChar ch) {
+        return isLowerAsciiLetter(ch) || isAsciiDigit(ch) || ch == u'_' || ch == u'-';
+    });
+    if (!roleOk) {
+        return false;
+    }
+
+    const QStringView type = parts[2];
+    if (type != QLatin1StringView("key") && type != QLatin1StringView("rel_pos") &&
+        type != QLatin1StringView("rel_neg")) {
+        return false;
+    }
+
+    return parseCanonicalDecimalRange(parts[3], 1, maxGenericControlCode);
+}
+
+bool isImpulseGenericControlId(const ControlId &id)
+{
+    if (!isValidGenericControlId(id)) {
+        return false;
+    }
+    std::array<QStringView, 4> parts{};
+    std::size_t count = 0;
+    if (!splitExact(QStringView(id), u':', parts, count, 4) || count != 4) {
+        return false;
+    }
+    return parts[2] == QLatin1StringView("rel_pos") || parts[2] == QLatin1StringView("rel_neg");
+}
+
+bool isValidProfileDeviceId(const DeviceId &id)
+{
+    if (findDeviceSpec(id) != nullptr) {
+        return true;
+    }
+
+    std::array<QStringView, 6> parts{};
+    std::size_t count = 0;
+    if (!splitExact(QStringView(id), u':', parts, count, 5)) {
+        return false;
+    }
+    if (parts[0] != QLatin1StringView("dev") || !isLowerHex(parts[1], 4) ||
+        !isLowerHex(parts[2], 4) || !isLowerHex(parts[3], 4) || !isLowerHex(parts[4], 12)) {
+        return false;
+    }
+    if (count == 6) {
+        return parseCanonicalDecimalRange(parts[5], 2, maxDiscoveredCollisionSuffix);
+    }
+    return true;
+}
+
+bool validControlForDevice(const DeviceEntry &entry, const ControlId &id)
+{
+    if (const auto *spec = findDeviceSpec(entry.specId)) {
+        return findControl(*spec, id) != nullptr;
+    }
+    if (entry.specId == genericSpecId) {
+        return isValidGenericControlId(id);
+    }
+    return false;
+}
+
+bool supportsThumbLayer(const DeviceEntry &entry)
+{
+    const auto *spec = findDeviceSpec(entry.specId);
+    return spec != nullptr && !spec->layerControl.isEmpty();
 }
 
 } // namespace xkeys

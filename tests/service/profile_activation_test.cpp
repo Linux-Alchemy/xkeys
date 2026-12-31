@@ -188,10 +188,11 @@ Profile saveProfile(const QString &profilesDir, const QString &id, const QString
 {
     ProfileStore store(profilesDir);
     Profile profile = makeBlankProfile(id, name);
-    profile.thumbLayer = thumbLayer;
-    profile.layers[0][QStringLiteral("key01")] = {QStringLiteral("Action 1"), key01L1};
+    profile.devices[0].thumbLayer = thumbLayer;
+    profile.devices[0].layers[0][QStringLiteral("key01")] = {QStringLiteral("Action 1"), key01L1};
     if (!key01L2.isEmpty()) {
-        profile.layers[1][QStringLiteral("key01")] = {QStringLiteral("Action 2"), key01L2};
+        profile.devices[0].layers[1][QStringLiteral("key01")] = {QStringLiteral("Action 2"),
+                                                                 key01L2};
     }
     const auto rev = store.save(profile, 0);
     Q_ASSERT(rev);
@@ -428,8 +429,8 @@ class ProfileActivationTest : public QObject
                      .toBool(),
                  true);
         Profile editedAlpha = alpha;
-        editedAlpha.layers[0][QStringLiteral("key01")] = {QStringLiteral("Saved action"),
-                                                          {KEY_LEFTCTRL, KEY_E}};
+        editedAlpha.devices[0].layers[0][QStringLiteral("key01")] = {QStringLiteral("Saved action"),
+                                                                     {KEY_LEFTCTRL, KEY_E}};
         const auto savedReply =
             sendRequest(editor1, Operation::SaveProfile,
                         {{QStringLiteral("profile"), profileToJson(editedAlpha)},
@@ -447,7 +448,8 @@ class ProfileActivationTest : public QObject
         QVERIFY(!out->isOpen());
 
         // Stale SaveProfile fails without overwriting the saved revision on disk.
-        editedAlpha.layers[0][QStringLiteral("key01")] = {QStringLiteral("Stale action"), {KEY_F1}};
+        editedAlpha.devices[0].layers[0][QStringLiteral("key01")] = {QStringLiteral("Stale action"),
+                                                                     {KEY_F1}};
         const auto staleSave = sendRequest(editor1, Operation::SaveProfile,
                                            {{QStringLiteral("profile"), profileToJson(editedAlpha)},
                                             {QStringLiteral("expected"), alpha.revision}});
@@ -455,8 +457,9 @@ class ProfileActivationTest : public QObject
         const auto reloadedAfterStale = ProfileStore(profilesDir).load(alpha.id);
         QVERIFY(reloadedAfterStale);
         QCOMPARE(reloadedAfterStale.value().revision, alphaRev);
-        QCOMPARE(reloadedAfterStale.value().layers[0].value(QStringLiteral("key01")).label,
-                 QStringLiteral("Saved action"));
+        QCOMPARE(
+            reloadedAfterStale.value().devices[0].layers[0].value(QStringLiteral("key01")).label,
+            QStringLiteral("Saved action"));
 
         // Explicit Activate succeeds with the current saved revision.
         QCOMPARE(sendRequest(editor1, Operation::Activate,
@@ -747,6 +750,175 @@ class ProfileActivationTest : public QObject
         data.insert(QStringLiteral("extra"), true);
         extra.insert(QStringLiteral("data"), data);
         QVERIFY(!parseEvent(extra, parsed));
+    }
+
+    void multiDeviceProfileCreationEditAndNonTartarusActivationGuard()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString socketPath = dir.filePath(QStringLiteral("service.sock"));
+        const QString profilesDir = dir.filePath(QStringLiteral("profiles"));
+
+        auto portPtr = std::make_unique<FakeLivePort>();
+        auto *port = portPtr.get();
+        auto outPtr = std::make_unique<FakeOutputDevice>();
+        auto *out = outPtr.get();
+        ServiceServer server(socketPath, profilesDir, std::move(portPtr), ipc::sameUserPeer,
+                             std::move(outPtr));
+        QVERIFY2(server.error().isEmpty(), qPrintable(server.error()));
+
+        QLocalSocket client;
+        client.connectToServer(socketPath);
+        QVERIFY(client.waitForConnected(timeoutMs));
+        QCOMPARE(sendRequest(client, Operation::Hello).value(QStringLiteral("ok")).toBool(), true);
+
+        const QString basiliskId = QStringLiteral("dev:0003:1532:0085:ba111a401087");
+        const QJsonObject basiliskDesc{
+            {QStringLiteral("deviceId"), basiliskId},
+            {QStringLiteral("specId"), QString(genericSpecId)},
+            {QStringLiteral("displayName"), QStringLiteral("Razer Basilisk V2")}};
+        const QJsonObject tartarusDesc{{QStringLiteral("deviceId"), defaultDeviceId()},
+                                       {QStringLiteral("specId"), defaultDeviceId()},
+                                       {QStringLiteral("displayName"), tartarusV2Spec().name}};
+
+        // 1. Create a generic-only profile via IPC v4 CreateProfile.
+        const auto mouseReply =
+            sendRequest(client, Operation::CreateProfile,
+                        {{QStringLiteral("name"), QStringLiteral("MouseOnly")},
+                         {QStringLiteral("devices"), QJsonArray{basiliskDesc}}});
+        QCOMPARE(mouseReply.value(QStringLiteral("ok")).toBool(), true);
+        auto mouseProfile = profileFromJson(mouseReply.value(QStringLiteral("data"))
+                                                .toObject()
+                                                .value(QStringLiteral("profile"))
+                                                .toObject());
+        QVERIFY(mouseProfile);
+        QCOMPARE(mouseProfile.value().devices.size(), 1);
+        QCOMPARE(mouseProfile.value().devices.first().deviceId, basiliskId);
+
+        // 2. Edit & Save on a generic-only profile works without grabbing Tartarus.
+        const auto editMouse = sendRequest(
+            client, Operation::Edit, {{QStringLiteral("profileId"), mouseProfile.value().id}});
+        QCOMPARE(editMouse.value(QStringLiteral("ok")).toBool(), true);
+        QCOMPARE(server.session().snapshot().mode, Mode::Edit);
+        QVERIFY(!port->isAcquired());
+        QVERIFY(!server.session().needsReconnectPolling());
+
+        mouseProfile.value().devices[0].layers[0].insert(QStringLiteral("ev:mouse:key:275"),
+                                                         {QStringLiteral("Kick"), {KEY_F}});
+        const auto saveMouse =
+            sendRequest(client, Operation::SaveProfile,
+                        {{QStringLiteral("profile"), profileToJson(mouseProfile.value())},
+                         {QStringLiteral("expected"), mouseProfile.value().revision}});
+        QCOMPARE(saveMouse.value(QStringLiteral("ok")).toBool(), true);
+        mouseProfile.value().revision = 2;
+
+        // 2b. Adding Tartarus during Edit acquires m_port and updates state reason; removing
+        // Tartarus during Edit releases m_port and stops reconnect polling.
+        Profile withTartarus = mouseProfile.value();
+        withTartarus.devices.append(
+            makeBlankDeviceEntry(defaultDeviceId(), defaultDeviceId(), tartarusV2Spec().name));
+        const auto saveAddedTartarus =
+            sendRequest(client, Operation::SaveProfile,
+                        {{QStringLiteral("profile"), profileToJson(withTartarus)},
+                         {QStringLiteral("expected"), withTartarus.revision}});
+        QCOMPARE(saveAddedTartarus.value(QStringLiteral("ok")).toBool(), true);
+        withTartarus.revision = 3;
+        QCOMPARE(server.session().snapshot().mode, Mode::Edit);
+        QVERIFY(port->isAcquired());
+        QVERIFY(server.session().snapshot().reason.contains(QStringLiteral("Bind by feel ready")));
+
+        Profile withoutTartarus = withTartarus;
+        withoutTartarus.devices.removeLast();
+        const auto saveRemovedTartarus =
+            sendRequest(client, Operation::SaveProfile,
+                        {{QStringLiteral("profile"), profileToJson(withoutTartarus)},
+                         {QStringLiteral("expected"), withoutTartarus.revision}});
+        QCOMPARE(saveRemovedTartarus.value(QStringLiteral("ok")).toBool(), true);
+        mouseProfile.value() = withoutTartarus;
+        mouseProfile.value().revision = 4;
+        QCOMPARE(server.session().snapshot().mode, Mode::Edit);
+        QVERIFY(!port->isAcquired());
+        QVERIFY(!server.session().needsReconnectPolling());
+        QVERIFY(server.session().snapshot().reason.contains(
+            QStringLiteral("currently available for Razer Tartarus V2")));
+
+        // 2c. Adding Tartarus when pad is absent enables reconnect polling cleanly, and removing
+        // it again stops reconnect polling.
+        port->acquireError =
+            Error{ErrorCode::NotFound, QStringLiteral("No physical Tartarus V2 found.")};
+        Profile withMissingTartarus = mouseProfile.value();
+        withMissingTartarus.devices.append(
+            makeBlankDeviceEntry(defaultDeviceId(), defaultDeviceId(), tartarusV2Spec().name));
+        const auto saveMissing =
+            sendRequest(client, Operation::SaveProfile,
+                        {{QStringLiteral("profile"), profileToJson(withMissingTartarus)},
+                         {QStringLiteral("expected"), withMissingTartarus.revision}});
+        QCOMPARE(saveMissing.value(QStringLiteral("ok")).toBool(), true);
+        withMissingTartarus.revision = 5;
+        QVERIFY(!port->isAcquired());
+        QVERIFY(server.session().needsReconnectPolling());
+        QVERIFY(server.session().snapshot().reason.contains(
+            QStringLiteral("Bind by feel unavailable")));
+
+        Profile backToMouse = withMissingTartarus;
+        backToMouse.devices.removeLast();
+        const auto saveBack = sendRequest(client, Operation::SaveProfile,
+                                          {{QStringLiteral("profile"), profileToJson(backToMouse)},
+                                           {QStringLiteral("expected"), backToMouse.revision}});
+        QCOMPARE(saveBack.value(QStringLiteral("ok")).toBool(), true);
+        mouseProfile.value() = backToMouse;
+        mouseProfile.value().revision = 6;
+        QVERIFY(!port->isAcquired());
+        QVERIFY(!server.session().needsReconnectPolling());
+        port->acquireError.reset();
+
+        // 3. Activate and EnterTest on a non-Tartarus profile fail cleanly with explicit error.
+        QCOMPARE(sendRequest(client, Operation::Deactivate).value(QStringLiteral("ok")).toBool(),
+                 true);
+        const auto activateMouse =
+            sendRequest(client, Operation::Activate,
+                        {{QStringLiteral("profileId"), mouseProfile.value().id},
+                         {QStringLiteral("expected"), mouseProfile.value().revision}});
+        QCOMPARE(activateMouse.value(QStringLiteral("ok")).toBool(), false);
+        QVERIFY(activateMouse.value(QStringLiteral("error"))
+                    .toString()
+                    .contains(QStringLiteral("non-Tartarus")));
+        QCOMPARE(server.session().snapshot().mode, Mode::Inactive);
+        QVERIFY(!port->isAcquired());
+        QVERIFY(!out->isOpen());
+
+        const auto testMouse =
+            sendRequest(client, Operation::EnterTest,
+                        {{QStringLiteral("profileId"), mouseProfile.value().id},
+                         {QStringLiteral("expected"), mouseProfile.value().revision}});
+        QCOMPARE(testMouse.value(QStringLiteral("ok")).toBool(), false);
+        QVERIFY(testMouse.value(QStringLiteral("error"))
+                    .toString()
+                    .contains(QStringLiteral("non-Tartarus")));
+        QCOMPARE(server.session().snapshot().mode, Mode::Inactive);
+        QVERIFY(!port->isAcquired());
+
+        // 4. Create a 2-device profile (Tartarus + Basilisk) and activate the Tartarus entry.
+        const auto comboReply =
+            sendRequest(client, Operation::CreateProfile,
+                        {{QStringLiteral("name"), QStringLiteral("Warcraft")},
+                         {QStringLiteral("devices"), QJsonArray{tartarusDesc, basiliskDesc}}});
+        QCOMPARE(comboReply.value(QStringLiteral("ok")).toBool(), true);
+        auto combo = profileFromJson(comboReply.value(QStringLiteral("data"))
+                                         .toObject()
+                                         .value(QStringLiteral("profile"))
+                                         .toObject());
+        QVERIFY(combo);
+        QCOMPARE(combo.value().devices.size(), 2);
+
+        const auto activateCombo =
+            sendRequest(client, Operation::Activate,
+                        {{QStringLiteral("profileId"), combo.value().id},
+                         {QStringLiteral("expected"), combo.value().revision}});
+        QCOMPARE(activateCombo.value(QStringLiteral("ok")).toBool(), true);
+        QCOMPARE(server.session().snapshot().mode, Mode::Active);
+        QVERIFY(port->isAcquired());
+        QVERIFY(out->isOpen());
     }
 };
 

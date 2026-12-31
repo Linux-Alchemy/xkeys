@@ -104,11 +104,12 @@ class OutputTest : public QObject
 
         Profile profile = makeBlankProfile(QStringLiteral("11111111-1111-4111-8111-111111111111"),
                                            QStringLiteral("Trial"));
-        profile.layers[0][QStringLiteral("key01")] = {QStringLiteral("Break even"),
-                                                      {KEY_LEFTCTRL, KEY_LEFTALT, KEY_E}};
-        profile.layers[0][QStringLiteral("key02")] = {QStringLiteral("Flatten"),
-                                                      {KEY_LEFTCTRL, KEY_F}};
-        profile.layers[0][QStringLiteral("wheelUp")] = {QStringLiteral("Zoom"), {KEY_EQUAL}};
+        profile.devices[0].layers[0][QStringLiteral("key01")] = {
+            QStringLiteral("Break even"), {KEY_LEFTCTRL, KEY_LEFTALT, KEY_E}};
+        profile.devices[0].layers[0][QStringLiteral("key02")] = {QStringLiteral("Flatten"),
+                                                                 {KEY_LEFTCTRL, KEY_F}};
+        profile.devices[0].layers[0][QStringLiteral("wheelUp")] = {QStringLiteral("Zoom"),
+                                                                   {KEY_EQUAL}};
 
         Remapper remapper;
         QVERIFY(remapper.activate(profile));

@@ -18,7 +18,8 @@ namespace xkeys::ipc
 
 namespace
 {
-constexpr int version = 3;
+constexpr int version = 4;
+constexpr qint64 maxWriteQueueBytes = maxFrameBytes * 4;
 constexpr qsizetype maxIdLength = 64;
 constexpr qsizetype maxReasonLength = 512;
 constexpr qsizetype maxOutputEvents = 512;
@@ -76,7 +77,14 @@ bool validArgs(const Request &request)
     case Operation::ResumeTest:
         return args.isEmpty();
     case Operation::CreateProfile:
-        return args.size() == 1 && name.isString();
+        if (!name.isString()) {
+            return false;
+        }
+        if (args.size() == 1) {
+            return true;
+        }
+        return args.size() == 2 &&
+               createDevicesFromJson(args.value(QStringLiteral("devices"))).has_value();
     case Operation::LoadProfile:
     case Operation::Edit:
         return args.size() == 1 && id.isString();
@@ -164,7 +172,7 @@ bool sendFrame(QLocalSocket &socket, const QJsonObject &object)
 {
     QByteArray frame = QJsonDocument(object).toJson(QJsonDocument::Compact);
     if (frame.size() > maxFrameBytes ||
-        socket.bytesToWrite() + frame.size() + 1 > maxFrameBytes + 1) {
+        socket.bytesToWrite() + frame.size() + 1 > maxWriteQueueBytes) {
         return false;
     }
 
@@ -408,8 +416,8 @@ std::optional<Snapshot> snapshotFromJson(const QJsonObject &object)
 
     auto validActiveIdentity = [&] {
         const Revision rev = revision.toInteger(-1);
-        return rev > 0 && static_cast<bool>(validateProfileIdentity(
-                              defaultDeviceId(), id.toString(), name.toString(), rev));
+        return rev > 0 &&
+               static_cast<bool>(validateProfileIdentity(id.toString(), name.toString(), rev));
     };
     auto emptyActiveIdentity = [&] {
         return id.toString().isEmpty() && name.toString().isEmpty() && revision == 0;
@@ -538,24 +546,98 @@ std::optional<Resolution> resolutionFromJson(const QJsonObject &object)
 
 QJsonObject metadataToJson(const Profile &profile)
 {
+    QJsonArray devices;
+    for (const auto &entry : profile.devices) {
+        devices.append(QJsonObject{{QStringLiteral("deviceId"), entry.deviceId},
+                                   {QStringLiteral("specId"), entry.specId},
+                                   {QStringLiteral("displayName"), entry.displayName},
+                                   {QStringLiteral("thumbLayer"), entry.thumbLayer}});
+    }
     return {{QStringLiteral("id"), profile.id},
-            {QStringLiteral("device"), profile.device},
             {QStringLiteral("name"), profile.name},
             {QStringLiteral("revision"), profile.revision},
-            {QStringLiteral("thumbLayer"), profile.thumbLayer}};
+            {QStringLiteral("devices"), devices}};
 }
 
 bool validMetadata(const QJsonObject &object)
 {
-    const auto revision = object.value(QStringLiteral("revision")).toInteger(-1);
-    const auto device = object.value(QStringLiteral("device"));
-    if (object.size() != 5 || !device.isString() || revision <= 0 ||
-        !object.value(QStringLiteral("thumbLayer")).isBool()) {
+    const auto idVal = object.value(QStringLiteral("id"));
+    const auto nameVal = object.value(QStringLiteral("name"));
+    const auto revVal = object.value(QStringLiteral("revision"));
+    const auto devicesVal = object.value(QStringLiteral("devices"));
+    const auto revision = revVal.toInteger(-1);
+    if (object.size() != 4 || !idVal.isString() || !nameVal.isString() || !revVal.isDouble() ||
+        static_cast<double>(revision) != revVal.toDouble() || revision <= 0 ||
+        !devicesVal.isArray()) {
         return false;
     }
-    return static_cast<bool>(
-        validateProfileIdentity(device.toString(), object.value(QStringLiteral("id")).toString(),
-                                object.value(QStringLiteral("name")).toString(), revision));
+    if (!validateProfileIdentity(idVal.toString(), nameVal.toString(), revision)) {
+        return false;
+    }
+    const QJsonArray devices = devicesVal.toArray();
+    if (devices.isEmpty() || devices.size() > maxProfileDevices) {
+        return false;
+    }
+    QSet<DeviceId> seenIds;
+    for (const auto item : devices) {
+        if (!item.isObject()) {
+            return false;
+        }
+        const QJsonObject dev = item.toObject();
+        const auto deviceIdVal = dev.value(QStringLiteral("deviceId"));
+        const auto specIdVal = dev.value(QStringLiteral("specId"));
+        const auto displayNameVal = dev.value(QStringLiteral("displayName"));
+        const auto thumbLayerVal = dev.value(QStringLiteral("thumbLayer"));
+        if (dev.size() != 4 || !deviceIdVal.isString() || !specIdVal.isString() ||
+            !displayNameVal.isString() || !thumbLayerVal.isBool()) {
+            return false;
+        }
+        const DeviceId deviceId = deviceIdVal.toString();
+        if (seenIds.contains(deviceId) ||
+            !validateDeviceDescriptor(deviceId, specIdVal.toString(), displayNameVal.toString(),
+                                      thumbLayerVal.toBool())) {
+            return false;
+        }
+        seenIds.insert(deviceId);
+    }
+    return true;
+}
+
+std::optional<QList<DeviceEntry>> createDevicesFromJson(const QJsonValue &value)
+{
+    if (!value.isArray()) {
+        return std::nullopt;
+    }
+    const QJsonArray array = value.toArray();
+    if (array.isEmpty() || array.size() > maxProfileDevices) {
+        return std::nullopt;
+    }
+    QList<DeviceEntry> entries;
+    entries.reserve(array.size());
+    QSet<DeviceId> seenIds;
+    for (const auto item : array) {
+        if (!item.isObject()) {
+            return std::nullopt;
+        }
+        const QJsonObject dev = item.toObject();
+        const auto deviceIdVal = dev.value(QStringLiteral("deviceId"));
+        const auto specIdVal = dev.value(QStringLiteral("specId"));
+        const auto displayNameVal = dev.value(QStringLiteral("displayName"));
+        if (dev.size() != 3 || !deviceIdVal.isString() || !specIdVal.isString() ||
+            !displayNameVal.isString()) {
+            return std::nullopt;
+        }
+        const DeviceId deviceId = deviceIdVal.toString();
+        const DeviceId specId = specIdVal.toString();
+        const QString displayName = displayNameVal.toString();
+        if (seenIds.contains(deviceId) ||
+            !validateDeviceDescriptor(deviceId, specId, displayName, false)) {
+            return std::nullopt;
+        }
+        seenIds.insert(deviceId);
+        entries.append(makeBlankDeviceEntry(deviceId, specId, displayName));
+    }
+    return entries;
 }
 
 QString transportName(DeviceTransport transport)
