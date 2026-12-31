@@ -11,8 +11,8 @@ fetches dependencies.
 | Clang | C++20, matching AddressSanitizer and UndefinedBehaviorSanitizer runtimes | 23.1.3 |
 | clang-format and clang-tidy | LLVM tools for the development checks | 23.1.3 |
 | Qt 6 | 6.12 or later with Core, DBus, Gui, Network, Qml, Quick, QuickControls2, Test and QML tools | 6.12.1 |
-| libevdev | Keyboard capture and input capability names | 1.14.0 |
-| libudev | USB keyboard inventory and identity checks | 262 |
+| libevdev | Physical pad/keyboard capture, `/dev/uinput` output, and capability names | 1.14.0 |
+| libudev | USB device inventory, topology monitoring, and identity checks | 262 |
 | xkbcommon | Hyprland keyboard layout and modifier interpretation | 1.13.2 |
 | pkg-config | Resolve installed Linux libraries | 3.0.10 |
 
@@ -78,7 +78,7 @@ executables accept `--socket /absolute/private/directory/service.sock` and
 `--profiles-dir /absolute/profiles/directory`. A custom socket with no
 profiles override uses a `profiles` directory beside the socket. The editor
 forwards its chosen directory when it starts the service and verifies the
-directory in the version 2 handshake before reporting Ready. Use the same
+directory in the version 3 handshake before reporting Ready. Use the same
 socket for the editor and stop command.
 
 From the repository root, launch or focus the editor through Omarchy.
@@ -139,8 +139,8 @@ requires the supervised release-bind trial.
 The overlap check reports possible conflicts with Hyprland bindings and common
 virtual-terminal shortcuts for later playback. Application hotkeys may be missing.
 For a known conflict or incomplete coverage, choose **Use binding anyway** or
-**Record different shortcut**. Recording creates a profile binding without
-activating it or sending keys.
+**Record different**. Recording creates a profile binding without activating it or
+sending keys.
 The default `--demo` launch keeps recording disabled. Automated tests use fake
 keyboards, helper streams, and compositor metadata.
 
@@ -175,11 +175,11 @@ Preview the exact installed layout in a staging directory (`DESTDIR`) before ins
 to a prefix (for example `~/.local` for a user-only install or `/usr/local`):
 
 ```sh
-cmake -S . -B build/install -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++ \
+cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++ \
     -DCMAKE_INSTALL_PREFIX="$HOME/.local"
-cmake --build build/install
+cmake --build build/release
 stage="$(mktemp -d)"
-DESTDIR="$stage" cmake --install build/install
+DESTDIR="$stage" cmake --install build/release
 find "$stage" -type f -ls
 rm -rf "$stage"
 ```
@@ -198,7 +198,7 @@ daemons or `/etc` changes):
 Install to the configured prefix and verify the automated staging suite:
 
 ```sh
-cmake --install build/install
+cmake --install build/release
 ctest --test-dir build/dev -L install --output-on-failure --no-tests=error
 ```
 
@@ -207,7 +207,7 @@ and preserves personal profiles under `$XDG_CONFIG_HOME/xkeys/profiles`:
 
 ```sh
 systemctl --user disable --now xkeysd.service 2>/dev/null || true
-cmake --build build/install --target uninstall
+cmake --build build/release --target uninstall
 ```
 
 ### User service (`xkeysd.service`) and Omarchy launch-or-focus
