@@ -255,7 +255,6 @@ target_compile_definitions(xkeys_install_test PRIVATE
     XKEYS_INSTALL_PREFIX="${CMAKE_INSTALL_PREFIX}"
     XKEYS_INSTALL_BINDIR="${CMAKE_INSTALL_BINDIR}"
     XKEYS_INSTALL_DATADIR="${CMAKE_INSTALL_DATADIR}"
-    XKEYS_INSTALL_FULL_BINDIR="${CMAKE_INSTALL_FULL_BINDIR}"
     XKEYS_CMAKE_COMMAND="${CMAKE_COMMAND}")
 add_dependencies(xkeys_install_test xkeys xkeysd xkeys-record)
 add_test(NAME install COMMAND xkeys_install_test)

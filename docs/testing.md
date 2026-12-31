@@ -1,9 +1,10 @@
-# Recording checkpoint
+# xkeys Testing & Verification Guide (`0.1.0`)
 
-The current editor supports real keyboard recording on both layers and simulated pad
-output. The editor does not acquire or remap the physical Tartarus. The separate
-[supervised pad trial](pad-trial.md) provides explicit, bounded raw capture for
-establishing the physical control map.
+This guide covers the automated test suites and hands-on verification checklists for
+shipped `xkeys 0.1.0`: physical Tartarus V2 capture, `/dev/uinput` virtual keyboard
+output, bind-by-feel keyboard recording, Omarchy theming, recovery, staged packaging,
+and hardware-free `--demo` simulation. The separate [supervised pad trial](pad-trial.md)
+documents the bounded raw capture utility used to verify the Tartarus V2 control map.
 
 ## Phase 3 metadata preflight
 
@@ -19,9 +20,10 @@ build/dev/bin/xkeys-device-report
 The report enumerates only Tartarus V2 USB input metadata. It never opens an
 event descriptor, grabs a device, stops input-remapper or generates output.
 `identityVerified: true` means exactly one complete, accessible three-interface
-group matches the observed USB roles and capability requirements. `captureReady`
-is always false: metadata preflight does not acquire the pad. The separate trial
-command handles physical acquisition; the observed button-source matrix is pending.
+group matches the observed USB roles and capability requirements. `captureReady` is always false: metadata preflight does not acquire the pad. The
+separate trial command handles raw diagnostic capture, while `xkeys --live` (or bare
+`xkeys`) uses the verified Tartarus V2 control map for live `Edit`, `Test`, and `Active`
+modes.
 Exit 1 means absent, incomplete, inaccessible or ambiguous hardware; exit 2 means
 invalid command-line arguments. A sandbox may expose sysfs but hide `/dev/input`;
 run the report in the desktop session for host access checks. Treat the output as
@@ -161,7 +163,7 @@ The `install` suite verifies:
 After inspecting the staged `DESTDIR` preview and installing to your chosen prefix (see [development-baseline.md](development-baseline.md#version-cli-and-installable-packaging-010)):
 
 1. **Installed CLI & user service:** verify `xkeys --version` and `xkeysd --version` report `0.1.0`, enable/start `systemctl --user enable --now xkeysd.service`, and verify `systemctl --user status xkeysd.service` runs as your normal desktop user with zero active profile.
-2. **Launch-or-focus:** run `omarchy-launch-or-focus '^xkeys$' 'uwsm app -- xkeys'` twice; confirm the first opens the window and the second focuses the existing window without changing the active profile or mode.
+2. **Launch-or-focus:** run `omarchy-launch-or-focus '^xkeys$' 'uwsm app -- xkeys'` twice (including after switching to another workspace); confirm the first opens the window and the second focuses the existing window without changing the active profile or mode.
 3. **Two-way `input-remapper` handoff:** stop only the Tartarus preset in `input-remapper-control`, activate a saved profile in `xkeys`, and verify shortcuts in a neutral window. Click **Deactivate** in `xkeys` and verify factory behaviour returns, then restore your `input-remapper` preset and confirm `input-remapper` works cleanly again. Also confirm that trying to activate `xkeys` while `input-remapper` holds the pad fails closed with an explicit busy hint.
 4. **Reboot & login:** reboot or log out/in with `xkeysd.service` enabled; confirm `xkeysd` starts `Inactive` with saved profiles intact and no pad grabs until you explicitly choose **Test** or **Activate**.
 5. **Clean uninstall:** stop/disable `xkeysd.service`, run `cmake --build <build-dir> --target uninstall`, confirm the five installed files are removed, and confirm `$XDG_CONFIG_HOME/xkeys/profiles` is preserved untouched.
@@ -186,8 +188,9 @@ If another profile is already active, it keeps running and remains named in the
 active-profile banner; the preview identifies the selected profile separately.
 
 Choose **Edit** to change bindings, then choose the intended recording keyboard.
-A uniquely identified Q1 Max wired/Keychron Link receiver pair appears as one logical keyboard;
-all of its currently verified keyboard-bearing routes are acquired together. A
+A uniquely identified multi-transport keyboard (such as wired and wireless-receiver routes
+for one physical keyboard) appears as one logical keyboard; all of its currently verified
+keyboard-bearing routes are acquired together. A
 changed connection or fingerprint requires fresh selection. Do not change transport
 mid-chord. Other devices remain outside the selected capture boundary.
 
@@ -238,9 +241,9 @@ Ready/Recording. A failure before Ready must report an error rather than invite 
 7. Repeat the desktop overlap and mouse Cancel/focus-loss checks below on Layer 2.
    Judge whether the edited layer, saved shortcut and unsaved draft are clear.
 
-All pad presses in this checklist are on-screen simulation. Physical Tartarus
-selection and emitted keystrokes remain future work. Hands-on acceptance is
-recorded separately from the automated checks.
+All pad presses in this `--demo --recording` checklist use on-screen simulation (use
+`xkeys --live` or bare `xkeys` for physical Tartarus V2 selection and virtual keyboard
+output). Hands-on acceptance is recorded separately from the automated checks.
 
 ## Desktop overlap check
 
@@ -251,8 +254,8 @@ anyway** or **Record different**. Choosing the latter must preserve the old save
 binding until another recording is explicitly saved.
 
 The overlap inventory is advisory and cannot enumerate every application's private
-hotkeys. Recording protection and future real keypad playback are separate; output
-is still simulated in this build.
+hotkeys. Recording protection and playback are separate; in `--demo --recording` mode,
+output remains simulated without touching `/dev/uinput`.
 
 ## Cancellation and recovery
 
