@@ -258,14 +258,22 @@ QJsonObject DemoSession::input(const Request &request)
 }
 
 LiveSession::LiveSession(const QString &profilesDir, std::unique_ptr<pad::DevicePort> port,
-                         std::unique_ptr<pad::OutputDevice> output, QObject *parent)
+                         std::unique_ptr<pad::OutputDevice> output,
+                         std::unique_ptr<pad::SleepMonitor> sleepMonitor, QString initialReason,
+                         QObject *parent)
     : Session(parent), m_profilesDir(profilesDir), m_store(profilesDir), m_port(std::move(port)),
-      m_output(std::move(output))
+      m_output(std::move(output)), m_sleepMonitor(std::move(sleepMonitor))
 {
+    m_state.reason = std::move(initialReason);
     if (m_port) {
         connect(m_port.get(), &pad::DevicePort::controlEvent, this, &LiveSession::onControlEvent);
         connect(m_port.get(), &pad::DevicePort::decodeError, this, &LiveSession::onDecodeError);
+        connect(m_port.get(), &pad::DevicePort::syncDropped, this, &LiveSession::onSyncDropped);
         connect(m_port.get(), &pad::DevicePort::deviceLost, this, &LiveSession::onDeviceLost);
+    }
+    if (m_sleepMonitor) {
+        connect(m_sleepMonitor.get(), &pad::SleepMonitor::prepareForSleep, this,
+                &LiveSession::onPrepareForSleep);
     }
 }
 
@@ -283,6 +291,7 @@ void LiveSession::shutdown()
     m_remapper = {};
     m_activeProfile.reset();
     m_activeIntent = Mode::Inactive;
+    m_suspended = false;
     m_owner = nullptr;
     m_state = {};
 }
@@ -428,6 +437,7 @@ Result<void> LiveSession::activate(const ProfileId &profileId, Revision expected
     m_remapper = std::move(candidate);
     m_activeProfile = saved;
     m_activeIntent = Mode::Active;
+    m_suspended = false;
     m_owner = nullptr;
     m_state = {};
     m_state.mode = Mode::Active;
@@ -479,6 +489,7 @@ Result<void> LiveSession::enterTest(const ProfileId &profileId, Revision expecte
     m_remapper = std::move(candidate);
     m_activeProfile = saved;
     m_activeIntent = Mode::Test;
+    m_suspended = false;
     m_state = {};
     m_state.mode = Mode::Test;
     m_state.activeId = saved.id;
@@ -497,7 +508,7 @@ Result<void> LiveSession::resumeTest()
             ErrorCode::Invalid, QStringLiteral("No suppressed or faulted Test session to resume."));
     }
 
-    if (m_state.mode == Mode::Suppressed && m_port->isAcquired()) {
+    if (m_port->isAcquired()) {
         const auto padReady = ensurePadNeutralOrAcquire(
             QStringLiteral("Release all Tartarus controls before resuming Test mode."));
         if (!padReady) {
@@ -523,12 +534,14 @@ Result<void> LiveSession::resumeTest()
         m_port->release();
         m_activeProfile.reset();
         m_activeIntent = Mode::Inactive;
+        m_suspended = false;
         m_state = {};
         emitStateChanged();
         return activated;
     }
     m_remapper = std::move(fresh);
     m_activeIntent = Mode::Test;
+    m_suspended = false;
     m_state.mode = Mode::Test;
     m_state.output.clear();
     m_state.reason = QStringLiteral(
@@ -560,19 +573,26 @@ Snapshot LiveSession::snapshot() const
 
 bool LiveSession::needsReconnectPolling() const
 {
-    return m_port && !m_port->isAcquired() &&
-           ((m_state.mode == Mode::Fault && m_activeProfile.has_value()) ||
-            m_state.mode == Mode::Edit);
+    if (!m_port || m_suspended) {
+        return false;
+    }
+    if (m_state.mode == Mode::Fault && m_activeProfile.has_value()) {
+        return true;
+    }
+    return m_state.mode == Mode::Edit && !m_port->isAcquired();
 }
 
-void LiveSession::pollReconnect()
+Result<void> LiveSession::recover()
 {
     if (!m_port) {
-        return;
+        return Result<void>::failure(ErrorCode::Io, QStringLiteral("No pad device port."));
+    }
+    if (m_suspended || m_state.mode == Mode::Inactive) {
+        return Result<void>::success();
     }
     if (m_state.mode == Mode::Edit) {
         if (m_port->isAcquired()) {
-            return;
+            return Result<void>::success();
         }
         const auto acquired = m_port->acquire();
         if (!acquired) {
@@ -585,40 +605,58 @@ void LiveSession::pollReconnect()
                     emitStateChanged();
                 }
             }
-            return;
+            return acquired;
         }
         m_state.reason = QStringLiteral(
             "Bind by feel ready. Press a Tartarus control or click the map to select it.");
         emitStateChanged();
-        return;
+        return Result<void>::success();
     }
     if (m_state.mode != Mode::Fault || !m_activeProfile) {
-        return;
+        return Result<void>::success();
     }
-    const auto acquired = m_port->acquire();
-    if (!acquired) {
-        if (m_state.reason != acquired.error().message) {
-            m_state.reason = acquired.error().message;
+
+    const auto padReady =
+        ensurePadNeutralOrAcquire(QStringLiteral("Release all Tartarus controls before resuming."));
+    if (!padReady) {
+        if (m_state.reason != padReady.error().message) {
+            m_state.reason = padReady.error().message;
             emitStateChanged();
         }
-        return;
+        return Result<void>::failure(padReady.error().code, padReady.error().message);
     }
 
     Remapper fresh;
-    if (!fresh.activate(*m_activeProfile)) {
+    const auto activated = fresh.activate(*m_activeProfile);
+    if (!activated) {
         m_port->release();
-        return;
+        return activated;
     }
 
-    if (m_activeIntent == Mode::Active && m_output) {
-        const auto opened = m_output->open();
-        if (!opened) {
+    if (m_activeIntent == Mode::Active) {
+        if (!m_output) {
             m_port->release();
-            if (m_state.reason != opened.error().message) {
-                m_state.reason = opened.error().message;
-                emitStateChanged();
+            return Result<void>::failure(
+                ErrorCode::Invalid,
+                QStringLiteral("Output activation is disabled because this service has no virtual "
+                               "keyboard output."));
+        }
+        if (!m_output->isOpen()) {
+            const auto opened = m_output->open();
+            if (!opened) {
+                // Keep pad grabs intact and stop reconnect polling so a failing /dev/uinput open
+                // never flaps grabs or leaks factory input (mirrors handleOutputWriteFailure).
+                m_remapper = std::move(fresh);
+                m_activeIntent = Mode::Inactive;
+                m_state.output.clear();
+                m_state.mode = Mode::Suppressed;
+                m_state.reason = QStringLiteral("Virtual keyboard output failed (%1). Pad remains "
+                                                "suppressed; Activate again or Deactivate.")
+                                     .arg(opened.error().message);
+                emit eventReady(ServerEvent{
+                    EventKind::DeviceError, snapshot(), std::nullopt, m_state.reason, {}});
+                return opened;
             }
-            return;
         }
         m_remapper = std::move(fresh);
         m_state.output.clear();
@@ -626,22 +664,32 @@ void LiveSession::pollReconnect()
         m_state.reason =
             QStringLiteral("Tartarus reconnected and verified. Active mappings resumed.");
         emitStateChanged();
-        return;
+        return Result<void>::success();
     }
 
+    if (m_output) {
+        m_output->close();
+    }
     m_remapper = std::move(fresh);
     m_state.output.clear();
-    if (m_owner) {
+    if (m_activeIntent == Mode::Test && m_owner) {
         m_state.mode = Mode::Test;
         m_state.reason = QStringLiteral(
             "Tartarus reconnected and verified. Physical Test ready; no output is injected.");
     } else {
         m_state.mode = Mode::Suppressed;
-        m_state.reason = QStringLiteral(
-            "Tartarus reconnected while suppressed. Choose Resume Test or Deactivate.");
+        m_state.reason =
+            m_activeIntent == Mode::Inactive
+                ? QStringLiteral(
+                      "Tartarus reconnected while suppressed. Choose Activate or Deactivate.")
+                : QStringLiteral(
+                      "Tartarus reconnected while suppressed. Choose Resume Test or Deactivate.");
     }
     emitStateChanged();
+    return Result<void>::success();
 }
+
+void LiveSession::pollReconnect() { (void)recover(); }
 
 QJsonObject LiveSession::stateData() const
 {
@@ -687,6 +735,7 @@ QJsonObject LiveSession::editProfile(const Request &request)
     m_remapper = {};
     m_activeProfile.reset();
     m_activeIntent = Mode::Inactive;
+    m_suspended = false;
     m_state = {};
     m_state.mode = Mode::Edit;
     m_state.editProfileId = saved.id;
@@ -841,6 +890,12 @@ void LiveSession::onControlEvent(const ControlEvent &event)
         }
         return;
     }
+    if (m_state.mode == Mode::Fault && m_activeProfile && m_port && m_port->isAcquired()) {
+        if (event.type == ControlEventType::Release) {
+            (void)recover();
+        }
+        return;
+    }
     if (m_state.mode != Mode::Test && m_state.mode != Mode::Active) {
         return;
     }
@@ -873,6 +928,74 @@ void LiveSession::onDecodeError(const QString &reason)
     emit eventReady(ServerEvent{EventKind::DeviceError, snapshot(), std::nullopt, reason, {}});
 }
 
+void LiveSession::onSyncDropped(const QString &reason)
+{
+    if (m_state.mode == Mode::Inactive) {
+        return;
+    }
+    if (m_state.mode == Mode::Edit) {
+        if (m_port && m_port->isAcquired()) {
+            const auto drained = m_port->drainPending();
+            if (!drained) {
+                if (m_port && m_port->isAcquired()) {
+                    onDeviceLost(drained.error().message);
+                }
+                return;
+            }
+            const auto neutral = m_port->verifyAndCheckNeutral();
+            if (!neutral && m_port && m_port->isAcquired()) {
+                onDeviceLost(neutral.error().message);
+            }
+        }
+        return;
+    }
+
+    const QList<int> preOwned = m_remapper.ownedKeys();
+    const auto cleanup = m_remapper.reset();
+    if (m_output && m_output->isOpen() && !cleanup.isEmpty()) {
+        const auto written = m_output->write(cleanup);
+        if (!written) {
+            handleOutputWriteFailure(written.error().message, preOwned, cleanup);
+            return;
+        }
+    }
+    m_state.output.clear();
+
+    if (m_port && m_port->isAcquired()) {
+        const auto drained = m_port->drainPending();
+        if (!drained) {
+            if (m_state.mode != Mode::Fault) {
+                onDeviceLost(drained.error().message);
+            }
+            return;
+        }
+        const auto neutral = m_port->verifyAndCheckNeutral();
+        if (!neutral) {
+            if (m_state.mode != Mode::Fault) {
+                onDeviceLost(neutral.error().message);
+            }
+            return;
+        }
+        if (neutral.value()) {
+            if (m_state.mode == Mode::Fault && m_activeProfile) {
+                (void)recover();
+                return;
+            }
+            m_state.reason = QStringLiteral(
+                "Tartarus resynchronized after dropped events; all controls neutral.");
+            emitStateChanged();
+            return;
+        }
+    }
+
+    if (m_output) {
+        m_output->close();
+    }
+    m_state.mode = Mode::Fault;
+    m_state.reason = reason;
+    emit eventReady(ServerEvent{EventKind::DeviceError, snapshot(), std::nullopt, reason, {}});
+}
+
 void LiveSession::onDeviceLost(const QString &reason)
 {
     if (m_state.mode == Mode::Inactive) {
@@ -899,6 +1022,101 @@ void LiveSession::onDeviceLost(const QString &reason)
     m_state.output.clear();
     m_state.reason = reason;
     emit eventReady(ServerEvent{EventKind::DeviceError, snapshot(), std::nullopt, reason, {}});
+}
+
+void LiveSession::onPrepareForSleep(bool sleeping)
+{
+    if (sleeping) {
+        if (m_suspended) {
+            return;
+        }
+        m_suspended = true;
+        switch (m_state.mode) {
+        case Mode::Inactive:
+            return;
+        case Mode::Active:
+            releaseOwnedOutput();
+            if (m_output) {
+                m_output->close();
+            }
+            if (m_port) {
+                m_port->release();
+            }
+            m_state.mode = Mode::Fault;
+            m_state.output.clear();
+            m_state.reason = QStringLiteral(
+                "System suspending. Active mappings paused until resume and neutral input.");
+            emitStateChanged();
+            return;
+        case Mode::Test:
+            m_remapper.reset();
+            if (m_output) {
+                m_output->close();
+            }
+            if (m_port) {
+                m_port->release();
+            }
+            m_state.mode = Mode::Fault;
+            m_state.output.clear();
+            m_state.reason = QStringLiteral(
+                "System suspending. Physical Test paused until resume and neutral input.");
+            emitStateChanged();
+            return;
+        case Mode::Suppressed:
+            m_remapper.reset();
+            if (m_output) {
+                m_output->close();
+            }
+            if (m_port) {
+                m_port->release();
+            }
+            m_state.mode = Mode::Fault;
+            m_state.output.clear();
+            m_state.reason =
+                QStringLiteral("System suspending. Suppressed session paused until resume.");
+            emitStateChanged();
+            return;
+        case Mode::Edit:
+            if (m_port) {
+                m_port->release();
+            }
+            m_state.reason = QStringLiteral("System suspending. Bind by feel paused until resume.");
+            emitStateChanged();
+            return;
+        case Mode::Fault:
+            releaseOwnedOutput();
+            if (m_output) {
+                m_output->close();
+            }
+            if (m_port) {
+                m_port->release();
+            }
+            m_state.output.clear();
+            m_state.reason =
+                QStringLiteral("System suspending. Waiting for resume and neutral input.");
+            emitStateChanged();
+            return;
+        }
+        return;
+    }
+
+    const bool wasSuspended = m_suspended;
+    m_suspended = false;
+    if (m_state.mode == Mode::Inactive) {
+        return;
+    }
+    if (m_state.mode == Mode::Fault || m_state.mode == Mode::Edit) {
+        const QString previousReason = m_state.reason;
+        const auto recovered = recover();
+        if (!recovered && wasSuspended && m_state.reason == previousReason) {
+            if (m_state.mode == Mode::Edit) {
+                m_state.reason = QStringLiteral("Bind by feel unavailable (%1). Click controls on "
+                                                "the map to edit.")
+                                     .arg(recovered.error().message);
+            }
+            emitStateChanged();
+        }
+    }
 }
 
 void LiveSession::emitStateChanged()

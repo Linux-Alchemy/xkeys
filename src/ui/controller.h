@@ -195,6 +195,8 @@ class Controller : public QObject
     QString m_editControl;
     int m_editLayer = 1;
     bool m_editLease = false;
+    bool m_unexpectedLiveLoss = false;
+    bool m_hideGenericDisconnectError = false;
 };
 
 } // namespace xkeys

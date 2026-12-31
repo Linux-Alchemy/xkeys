@@ -107,6 +107,65 @@ build/dev/bin/xkeys --live
 5. **Hyprland rounding & font size:** confirm corners match your Hyprland `decoration:rounding` setting (sharp `0` on default Omarchy, rounded when Hyprland rounding is non-zero and reloaded), and that resizing the window down to `880×680` keeps all buttons, D-pad targets, wheel controls, and `BindingEditor` readable without clipping.
 6. **Clean disconnect state:** click **Stop service** and confirm the UI shows a single disconnected state card and top-right status indicator without repeating `"Disconnected"` across multiple banners.
 
+## Phase 7 recovery and failure checks
+
+### Automated recovery suite
+
+Run the synthetic recovery integration suite (uses synthetic Tartarus descriptors, pipes, fake output, and an injectable `SleepMonitor` — never opens `/dev/input` or `/dev/uinput`):
+
+```sh
+cmake --preset dev
+cmake --build --preset dev
+ctest --test-dir build/dev -L recovery --output-on-failure --no-tests=error
+```
+
+The `recovery` suite verifies:
+- Unplug during a held shortcut immediately releases all owned virtual keys, closes virtual output, clears remapper state, enters `Fault`, rejects partial/wrong/ambiguous/busy/non-neutral reconnects, and resumes `Active` only once the verified Tartarus V2 group is present with all controls neutral (without replaying stale held presses).
+- `SYN_DROPPED` drains stale sync events, releases all owned virtual keys, verifies neutrality, retains grabs while waiting for held controls to release, and resumes cleanly without replaying stale presses.
+- System suspend (`PrepareForSleep(true)`) releases owned output, closes virtual output, releases pad grabs, preserves activation/Test intent while pausing reconnect polling, and resumes cleanly on `PrepareForSleep(false)` only after verified neutral re-acquisition (while `Inactive` stays `Inactive`).
+- Screen lock/unlock does not deactivate or suppress an `Active` profile.
+- Test client disconnect leaves `Suppressed` with grabs retained; Edit client disconnect releases grabs and returns to `Inactive`; unexpected service termination is clearly reported on disconnect and reconnect (noting factory behaviour returned while down and the restarted service starts `Inactive`).
+- Rapid/concurrent requests serialize cleanly and **Deactivate** restores factory behaviour from every non-Inactive state (`Active`, `Test`, `Suppressed`, `Fault`, `Edit`).
+
+### Manual failure checks on the physical pad
+
+With `xkeysd --live` and `xkeys --live` running against a saved profile:
+
+1. **Unplug / reconnect while holding a bound key:** activate a profile, hold a bound pad key over a neutral text window, unplug the Tartarus V2, and verify no virtual key sticks (`wev` or neutral editor shows balanced key release) and the UI enters `Fault`. Reconnect the pad while holding a button and confirm it stays in `Fault`; release all controls and confirm `Active` resumes without replaying the earlier chord.
+2. **Suspend / resume:** with a profile `Active`, suspend the machine (`systemctl suspend`) and wake it. Confirm no keys are stuck after wake, and that `Active` resumes only once the pad finishes re-enumerating with all controls neutral. Repeat while `Inactive` and confirm the service remains `Inactive` after wake.
+3. **Screen lock / unlock:** with a profile `Active`, lock and unlock the desktop (`hyprlock` / Omarchy lock). Confirm the profile remains `Active` and pad shortcuts continue working without reactivating.
+4. **Unexpected service loss & restart (open and closed editor):** while `Active`, terminate the daemon (`pkill -KILL -x xkeysd`). Confirm the pad returns to factory behaviour, the open editor reports that the service stopped unexpectedly and factory behaviour returned, and clicking **Start service** reconnects in `Inactive` mode with a clear restart notice. Repeat with the editor closed before `pkill -KILL -x xkeysd`, then relaunch `xkeys --live` and confirm the restarted service detects the stale socket and reports the unexpected stop and `Inactive` startup cleanly.
+5. **Deactivate escape hatch:** verify clicking **Deactivate** returns factory behaviour from `Active`, `Test`, `Suppressed`, `Fault`, and `Edit`.
+
+## Phase 7 packaging, install, and remapper handoff
+
+### Automated install suite
+
+Run the staged install/packaging suite (uses a temporary `DESTDIR` staging tree and temporary sockets — never writes to host directories or opens hardware):
+
+```sh
+cmake --preset dev
+cmake --build --preset dev
+ctest --test-dir build/dev -L install --output-on-failure --no-tests=error
+```
+
+The `install` suite verifies:
+- `xkeys --help`, `xkeys --version`, `xkeysd --help`, and `xkeysd --version` exit `0` and report `0.1.0` headless with no display or device access.
+- Bare `xkeys` defaults to live mode, `--demo` and `--live` are mutually exclusive, and `xkeysd` requires an explicit `--demo` or `--live` flag.
+- `DESTDIR=<tmp> cmake --install` (with both default and overridden `--prefix`) stages the exact five-file inventory (`bin/xkeys`, `bin/xkeysd`, `bin/xkeys-record`, `share/applications/xkeys.desktop`, `share/systemd/user/xkeysd.service`) with `0755`/`0644` permissions, quoted desktop entry fields (`StartupWMClass=xkeys`), and an unprivileged `systemd` user unit (`--live`, `TimeoutStopSec=10`, `graphical-session.target`, zero `ExecStop=` or root directives).
+- Staged uninstall removes all five xkeys-owned files while preserving personal profile files intact, and rejects tampered or traversal manifests without partial deletion.
+- Fresh `xkeysd --live` starts and restarts always begin strictly `Inactive` with saved profiles available and zero active profile or grabs, and competing grabs fail closed with an explicit `input-remapper` busy error.
+
+### Phase 7.3.2 manual packaging, reboot, and handoff checklist
+
+After inspecting the staged `DESTDIR` preview and installing to your chosen prefix (see [development-baseline.md](development-baseline.md#version-cli-and-installable-packaging-010)):
+
+1. **Installed CLI & user service:** verify `xkeys --version` and `xkeysd --version` report `0.1.0`, enable/start `systemctl --user enable --now xkeysd.service`, and verify `systemctl --user status xkeysd.service` runs as your normal desktop user with zero active profile.
+2. **Launch-or-focus:** run `omarchy-launch-or-focus '^xkeys$' 'uwsm app -- xkeys'` twice; confirm the first opens the window and the second focuses the existing window without changing the active profile or mode.
+3. **Two-way `input-remapper` handoff:** stop only the Tartarus preset in `input-remapper-control`, activate a saved profile in `xkeys`, and verify shortcuts in a neutral window. Click **Deactivate** in `xkeys` and verify factory behaviour returns, then restore your `input-remapper` preset and confirm `input-remapper` works cleanly again. Also confirm that trying to activate `xkeys` while `input-remapper` holds the pad fails closed with an explicit busy hint.
+4. **Reboot & login:** reboot or log out/in with `xkeysd.service` enabled; confirm `xkeysd` starts `Inactive` with saved profiles intact and no pad grabs until you explicitly choose **Test** or **Activate**.
+5. **Clean uninstall:** stop/disable `xkeysd.service`, run `cmake --build <build-dir> --target uninstall`, confirm the five installed files are removed, and confirm `$XDG_CONFIG_HOME/xkeys/profiles` is preserved untouched.
+
 ## Start the recording-enabled editor
 
 From the checkout:

@@ -2,6 +2,7 @@
 #include "ipc/protocol.h"
 #include "linux/evdev_group.h"
 #include "linux/pad_capture_cli.h"
+#include "linux/sleep_monitor.h"
 #include "linux/tartarus_port.h"
 #include "linux/uinput_output.h"
 #include "session.h"
@@ -128,6 +129,7 @@ QString requestStop(const QString &path)
         return QStringLiteral("Refusing to send stop to a service owned by another user.");
     }
 
+    constexpr int maxSkippedEvents = 64;
     for (const Operation operation : {Operation::Hello, Operation::Stop}) {
         const Request request{QUuid::createUuid().toString(QUuid::WithoutBraces), operation, {}};
         if (!sendFrame(socket, makeRequest(request))) {
@@ -138,12 +140,21 @@ QString requestStop(const QString &path)
         QElapsedTimer timer;
         timer.start();
         QJsonObject object;
+        bool acknowledged = false;
+        int skippedEvents = 0;
         while (timer.elapsed() < timeoutMs) {
             const Frame frame = readFrame(socket, object);
             if (frame == Frame::Invalid) {
                 return QStringLiteral("Received an invalid reply from the service.");
             }
             if (frame == Frame::Object) {
+                ServerEvent event{};
+                if (operation == Operation::Stop && parseEvent(object, event)) {
+                    if (++skippedEvents > maxSkippedEvents) {
+                        return QStringLiteral("The service did not acknowledge stop in time.");
+                    }
+                    continue;
+                }
                 QString error;
                 QJsonObject data;
                 if (!parseReply(object, request, error, data)) {
@@ -152,12 +163,16 @@ QString requestStop(const QString &path)
                 if (!error.isEmpty()) {
                     return error;
                 }
+                acknowledged = true;
                 break;
             }
             const int remaining = static_cast<int>(timeoutMs - timer.elapsed());
             if (remaining <= 0 || !socket.waitForReadyRead(remaining)) {
                 return QStringLiteral("The service did not acknowledge stop in time.");
             }
+        }
+        if (!acknowledged) {
+            return QStringLiteral("The service did not acknowledge stop in time.");
         }
     }
     return {};
@@ -252,10 +267,12 @@ int main(int argc, char **argv)
 
     QCoreApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("xkeysd"));
+    QCoreApplication::setApplicationVersion(QStringLiteral(XKEYS_VERSION));
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("xkeys profile and remapping service"));
     parser.addHelpOption();
+    parser.addVersionOption();
     const QCommandLineOption demo(QStringLiteral("demo"),
                                   QStringLiteral("Run the simulated service with no hardware."));
     const QCommandLineOption live(
@@ -348,15 +365,22 @@ int main(int argc, char **argv)
                    << Qt::endl;
         return 1;
     }
-    if (!prepareListener(endpoint, error)) {
+    bool recoveredStaleSocket = false;
+    if (!prepareListener(endpoint, error, &recoveredStaleSocket)) {
         diagnostic << error << Qt::endl;
         return 1;
     }
 
     std::unique_ptr<Session> session;
     if (liveMode) {
-        session = std::make_unique<LiveSession>(storage, xkeys::pad::createLinuxDevicePort(),
-                                                xkeys::pad::createLinuxOutputDevice());
+        const QString initialReason =
+            recoveredStaleSocket
+                ? QStringLiteral("The service restarted after an unexpected stop. Factory pad "
+                                 "behaviour returned while it was down; starting Inactive.")
+                : QString{};
+        session = std::make_unique<LiveSession>(
+            storage, xkeys::pad::createLinuxDevicePort(), xkeys::pad::createLinuxOutputDevice(),
+            xkeys::pad::createLogindSleepMonitor(), initialReason);
     } else {
         session = std::make_unique<DemoSession>(storage);
     }

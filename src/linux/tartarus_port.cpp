@@ -119,10 +119,7 @@ class LinuxTartarusBackend final : public TartarusBackend
             case ReadStatus::Ignored:
                 continue;
             case ReadStatus::SyncDropped:
-                return Read::failure(
-                    ErrorCode::Io,
-                    QStringLiteral(
-                        "Tartarus events were dropped. Release all controls to resynchronize."));
+                return Read::success(InputEvent{EV_SYN, SYN_DROPPED, 0});
             case ReadStatus::Disconnected:
                 return Read::failure(
                     ErrorCode::Io,
@@ -424,7 +421,8 @@ class TartarusDevicePort final : public DevicePort
                     break;
                 }
                 const int type = event.value()->type;
-                if (type != EV_SYN && type != EV_MSC && type != EV_LED) {
+                if ((type == EV_SYN && event.value()->code == SYN_DROPPED) ||
+                    (type != EV_SYN && type != EV_MSC && type != EV_LED)) {
                     return Result<void>::failure(
                         ErrorCode::Conflict,
                         QStringLiteral("Input changed while preparing the Tartarus. Release all "
@@ -469,6 +467,11 @@ class TartarusDevicePort final : public DevicePort
             if (!event.value()) {
                 return;
             }
+            if (event.value()->type == EV_SYN && event.value()->code == SYN_DROPPED) {
+                handleSyncDropped(QStringLiteral(
+                    "Tartarus events were dropped. Release all controls to resynchronize."));
+                return;
+            }
             const auto decoded = decodeControl(*event.value(), descriptor);
             if (!decoded) {
                 emit decodeError(decoded.error().message);
@@ -478,6 +481,17 @@ class TartarusDevicePort final : public DevicePort
                 emit controlEvent(*decoded.value());
             }
         }
+    }
+
+    void handleSyncDropped(const QString &reason)
+    {
+        if (!isAcquired()) {
+            return;
+        }
+        if (!drainPending()) {
+            return;
+        }
+        emit syncDropped(reason);
     }
 
     void handleDeviceLoss(const QString &reason)

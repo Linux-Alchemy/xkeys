@@ -56,6 +56,7 @@ class DevicePort : public QObject
   signals:
     void controlEvent(const ControlEvent &event);
     void decodeError(const QString &reason);
+    void syncDropped(const QString &reason);
     void deviceLost(const QString &reason);
 };
 

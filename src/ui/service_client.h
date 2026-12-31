@@ -50,7 +50,7 @@ class ServiceClient : public QObject
     void stateChanged();
     void pendingChanged();
     void ready();
-    void transportFailed(const QString &error);
+    void transportFailed(const QString &error, bool unexpectedFromReady, bool peerDisconnected);
     void stopped();
     void replyError(ipc::Operation operation, const QString &error);
     void replyReceived(const ServiceReply &reply);
@@ -58,7 +58,7 @@ class ServiceClient : public QObject
 
   private:
     void setState(State state);
-    void fail(const QString &error);
+    void fail(const QString &error, bool peerDisconnected = false);
     void tryConnect();
     void handleSocketError(QLocalSocket::LocalSocketError error);
     void readReplies();

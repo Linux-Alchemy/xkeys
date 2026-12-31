@@ -1,0 +1,56 @@
+set(_xkeys_bindir "@CMAKE_INSTALL_BINDIR@")
+set(_xkeys_datadir "@CMAKE_INSTALL_DATADIR@")
+
+if(IS_ABSOLUTE "${_xkeys_bindir}")
+    set(XKEYS_INSTALLED_BINDIR "${_xkeys_bindir}")
+else()
+    set(XKEYS_INSTALLED_BINDIR "${CMAKE_INSTALL_PREFIX}/${_xkeys_bindir}")
+endif()
+cmake_path(NORMAL_PATH XKEYS_INSTALLED_BINDIR)
+
+if(IS_ABSOLUTE "${_xkeys_datadir}")
+    set(_xkeys_full_datadir "${_xkeys_datadir}")
+else()
+    set(_xkeys_full_datadir "${CMAKE_INSTALL_PREFIX}/${_xkeys_datadir}")
+endif()
+cmake_path(NORMAL_PATH _xkeys_full_datadir)
+
+if(XKEYS_INSTALLED_BINDIR MATCHES "[\"'\\\\`$%;]")
+    message(FATAL_ERROR "Unsafe character in install bindir: ${XKEYS_INSTALLED_BINDIR}")
+endif()
+foreach(_ctrl RANGE 1 31)
+    string(ASCII ${_ctrl} _ch)
+    string(FIND "${XKEYS_INSTALLED_BINDIR}" "${_ch}" _pos)
+    if(NOT _pos EQUAL -1)
+        message(FATAL_ERROR "Unsafe control character in install bindir: ${XKEYS_INSTALLED_BINDIR}")
+    endif()
+endforeach()
+string(ASCII 127 _del)
+string(FIND "${XKEYS_INSTALLED_BINDIR}" "${_del}" _del_pos)
+if(NOT _del_pos EQUAL -1)
+    message(FATAL_ERROR "Unsafe control character in install bindir: ${XKEYS_INSTALLED_BINDIR}")
+endif()
+
+set(_xkeys_stage_dir "@CMAKE_BINARY_DIR@/packaging")
+file(MAKE_DIRECTORY "${_xkeys_stage_dir}")
+
+configure_file(
+    "@PROJECT_SOURCE_DIR@/packaging/xkeys.desktop.in"
+    "${_xkeys_stage_dir}/xkeys.desktop"
+    @ONLY)
+configure_file(
+    "@PROJECT_SOURCE_DIR@/packaging/xkeysd.service.in"
+    "${_xkeys_stage_dir}/xkeysd.service"
+    @ONLY)
+
+file(INSTALL
+    DESTINATION "${_xkeys_full_datadir}/applications"
+    TYPE FILE
+    PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ
+    FILES "${_xkeys_stage_dir}/xkeys.desktop")
+
+file(INSTALL
+    DESTINATION "${_xkeys_full_datadir}/systemd/user"
+    TYPE FILE
+    PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ
+    FILES "${_xkeys_stage_dir}/xkeysd.service")

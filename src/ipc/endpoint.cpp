@@ -150,8 +150,11 @@ QString checkSocketPath(const QString &path)
     return {};
 }
 
-bool prepareListener(const QString &path, QString &error)
+bool prepareListener(const QString &path, QString &error, bool *recoveredStaleSocket)
 {
+    if (recoveredStaleSocket) {
+        *recoveredStaleSocket = false;
+    }
     error = checkSocketPath(path);
     if (!error.isEmpty()) {
         return false;
@@ -171,6 +174,9 @@ bool prepareListener(const QString &path, QString &error)
     if (!QLocalServer::removeServer(path)) {
         error = QStringLiteral("Cannot remove the stale socket.");
         return false;
+    }
+    if (recoveredStaleSocket) {
+        *recoveredStaleSocket = true;
     }
     return true;
 }

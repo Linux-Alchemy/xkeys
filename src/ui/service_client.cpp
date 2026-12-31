@@ -54,7 +54,7 @@ ServiceClient::ServiceClient(QObject *parent) : QObject(parent)
     });
     connect(&m_socket, &QLocalSocket::disconnected, this, [this] {
         if (m_state == State::Handshake || m_state == State::Ready) {
-            fail(QStringLiteral("The service disconnected."));
+            fail(QStringLiteral("The service disconnected."), true);
         }
     });
     connect(&m_socket, &QLocalSocket::errorOccurred, this, &ServiceClient::handleSocketError);
@@ -85,13 +85,13 @@ void ServiceClient::start(const QString &socketPath, const QString &profilesDir,
     const bool live = m_mode == ServiceMode::Live;
     m_endpoint = live ? serviceEndpoint(socketPath, error) : demoEndpoint(socketPath, error);
     if (m_endpoint.isEmpty()) {
-        emit transportFailed(error);
+        emit transportFailed(error, false, false);
         return;
     }
     m_profilesDir = live ? serviceProfilesDir(profilesDir, socketPath, error)
                          : demoProfilesDir(profilesDir, socketPath, error);
     if (m_profilesDir.isEmpty()) {
-        emit transportFailed(error);
+        emit transportFailed(error, false, false);
         return;
     }
 
@@ -155,14 +155,15 @@ void ServiceClient::setState(State state)
     }
 }
 
-void ServiceClient::fail(const QString &error)
+void ServiceClient::fail(const QString &error, bool peerDisconnected)
 {
+    const bool unexpectedFromReady = m_state == State::Ready;
     m_retry.stop();
     m_helloVerified = false;
     setState(State::Disconnected);
     clearPending();
     m_socket.abort();
-    emit transportFailed(error);
+    emit transportFailed(error, unexpectedFromReady, peerDisconnected);
 }
 
 void ServiceClient::tryConnect()

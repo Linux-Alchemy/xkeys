@@ -1,53 +1,44 @@
 #include "controller.h"
 
 #include "ipc/endpoint.h"
+#include "linux/evdev_group.h"
 #include "theme.h"
 
 #include <QCommandLineParser>
+#include <QCoreApplication>
+#include <QDir>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
+#include <QStringList>
 #include <QTextStream>
 
-#include <algorithm>
 #include <csignal>
-#include <memory>
-#include <string_view>
 
 int main(int argc, char **argv)
 {
+    xkeys::linux_input::disableCoreDumps();
     struct sigaction ignorePipe{};
     ignorePipe.sa_handler = SIG_IGN;
     (void)sigemptyset(&ignorePipe.sa_mask);
     (void)sigaction(SIGPIPE, &ignorePipe, nullptr);
 
-    const auto hasArgument = [argc, argv](std::string_view value) {
-        return std::any_of(argv + 1, argv + argc,
-                           [value](const char *argument) { return value == argument; });
-    };
-    const bool wantsDemo = hasArgument("--demo");
-    const bool wantsLive = hasArgument("--live");
-    const int argModes = static_cast<int>(wantsDemo) + static_cast<int>(wantsLive);
-    const bool launch =
-        argModes == 1 && !hasArgument("--help") && !hasArgument("-h") && !hasArgument("--help-all");
-    std::unique_ptr<QCoreApplication> app;
-    if (launch) {
-        app = std::make_unique<QGuiApplication>(argc, argv);
-    } else {
-        app = std::make_unique<QCoreApplication>(argc, argv);
+    QStringList rawArguments;
+    rawArguments.reserve(argc);
+    for (int index = 0; index < argc; ++index) {
+        rawArguments.append(QString::fromLocal8Bit(argv[index]));
     }
-    QCoreApplication::setApplicationName(QStringLiteral("xkeys"));
-    QTextStream diagnostic(stderr);
 
     QCommandLineParser parser;
-    parser.setApplicationDescription(QStringLiteral("xkeys editor (demo or live)"));
-    parser.addHelpOption();
+    parser.setApplicationDescription(QStringLiteral("xkeys editor (live by default, or --demo)"));
+    const QCommandLineOption helpOption = parser.addHelpOption();
+    const QCommandLineOption versionOption = parser.addVersionOption();
     const QCommandLineOption demo(QStringLiteral("demo"),
                                   QStringLiteral("Open the synthetic demo."));
     const QCommandLineOption live(
         QStringLiteral("live"),
         QStringLiteral("Open the physical Tartarus editor with keyboard recording, Test, and "
-                       "virtual keyboard output."));
+                       "virtual keyboard output (default)."));
     const QCommandLineOption socket(QStringLiteral("socket"),
                                     QStringLiteral("Use a private absolute socket path."),
                                     QStringLiteral("path"));
@@ -58,20 +49,44 @@ int main(int argc, char **argv)
         QStringLiteral("recording"), QStringLiteral("Enable explicit keyboard recording in --demo "
                                                     "(enabled by default in --live)."));
     parser.addOptions({demo, live, socket, profilesDir, recording});
-    parser.process(*app);
 
-    const bool demoMode = parser.isSet(demo);
-    const bool liveMode = parser.isSet(live);
-    const int modeCount = static_cast<int>(demoMode) + static_cast<int>(liveMode);
-    if (!launch || modeCount != 1 || !parser.positionalArguments().isEmpty()) {
-        diagnostic << "xkeys requires --demo or --live. Use --help for usage." << Qt::endl;
+    QTextStream diagnostic(stderr);
+    if (!parser.parse(rawArguments)) {
+        diagnostic << parser.errorText() << Qt::endl;
         return 2;
     }
-    if (parser.isSet(socket) && parser.value(socket).isEmpty()) {
+
+    if (parser.isSet(versionOption)) {
+        QTextStream out(stdout);
+        out << QStringLiteral("xkeys ") << QStringLiteral(XKEYS_VERSION) << Qt::endl;
+        return 0;
+    }
+    if (parser.isSet(helpOption)) {
+        QCoreApplication app(argc, argv);
+        QCoreApplication::setApplicationName(QStringLiteral("xkeys"));
+        QCoreApplication::setApplicationVersion(QStringLiteral(XKEYS_VERSION));
+        QTextStream out(stdout);
+        out << parser.helpText();
+        return 0;
+    }
+
+    const bool demoMode = parser.isSet(demo);
+    const bool liveMode = !demoMode;
+    if ((demoMode && parser.isSet(live)) || !parser.positionalArguments().isEmpty()) {
+        diagnostic << "Choose either --live or --demo (not both), with no positional arguments. "
+                      "Use --help for usage."
+                   << Qt::endl;
+        return 2;
+    }
+    if (!xkeys::linux_input::isRegularUser()) {
+        diagnostic << "Run xkeys as the normal desktop user." << Qt::endl;
+        return 2;
+    }
+    if (parser.isSet(socket) &&
+        (parser.value(socket).isEmpty() || !QDir::isAbsolutePath(parser.value(socket)))) {
         diagnostic << "--socket requires a private absolute path." << Qt::endl;
         return 2;
     }
-
     if (parser.isSet(profilesDir)) {
         QString error;
         const QString resolved =
@@ -83,6 +98,9 @@ int main(int argc, char **argv)
         }
     }
 
+    QGuiApplication app(argc, argv);
+    QCoreApplication::setApplicationName(QStringLiteral("xkeys"));
+    QCoreApplication::setApplicationVersion(QStringLiteral(XKEYS_VERSION));
     QGuiApplication::setDesktopFileName(liveMode ? QStringLiteral("xkeys")
                                                  : QStringLiteral("xkeys-demo"));
     QQuickStyle::setStyle(QStringLiteral("Material"));
