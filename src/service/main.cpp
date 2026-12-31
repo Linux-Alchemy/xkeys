@@ -1,5 +1,6 @@
 #include "ipc/endpoint.h"
 #include "ipc/protocol.h"
+#include "linux/device_discovery.h"
 #include "linux/evdev_group.h"
 #include "linux/pad_capture_cli.h"
 #include "linux/sleep_monitor.h"
@@ -380,7 +381,8 @@ int main(int argc, char **argv)
                 : QString{};
         session = std::make_unique<LiveSession>(
             storage, xkeys::pad::createLinuxDevicePort(), xkeys::pad::createLinuxOutputDevice(),
-            xkeys::pad::createLogindSleepMonitor(), initialReason);
+            xkeys::pad::createLogindSleepMonitor(), initialReason,
+            xkeys::pad::createUdevDeviceDiscovery());
     } else {
         session = std::make_unique<DemoSession>(storage);
     }

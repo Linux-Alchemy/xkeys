@@ -61,25 +61,14 @@ Item {
                 id: tileColumn
                 anchors.centerIn: parent
                 width: parent.width
-                spacing: padButton.compact ? 0 : 1
+                spacing: padButton.compact ? 0 : 2
 
                 Text {
                     textFormat: Text.PlainText
                     width: parent.width
-                    text: padButton.compact && (padButton.actionLabel.length > 0 || padButton.savedShortcut.length > 0) ? padButton.text + " " + (padButton.actionLabel.length > 0 ? padButton.actionLabel : padButton.savedShortcut) : padButton.text
-                    color: padButton.isHeld ? root.theme.accentForeground : (!padButton.enabled ? root.theme.muted : (padButton.actionLabel.length > 0 || padButton.hasAssignedBinding ? root.theme.muted : root.theme.foreground))
-                    font.pixelSize: padButton.compact ? Math.min(10, Math.max(9, root.theme.textSize - 2)) : (padButton.actionLabel.length > 0 || padButton.hasAssignedBinding ? Math.min(10, Math.max(9, root.theme.textSize - 2)) : Math.min(14, Math.max(12, root.theme.textSize + 1)))
-                    horizontalAlignment: Text.AlignHCenter
-                    elide: Text.ElideRight
-                }
-                Text {
-                    textFormat: Text.PlainText
-                    width: parent.width
-                    visible: !padButton.compact && padButton.actionLabel.length > 0
-                    text: padButton.actionLabel
-                    color: padButton.isHeld ? root.theme.accentForeground : root.theme.foreground
-                    font.pixelSize: Math.min(12, Math.max(10, root.theme.textSize))
-                    font.bold: true
+                    text: padButton.compact && padButton.savedShortcut.length > 0 ? padButton.text + " " + padButton.savedShortcut : padButton.text
+                    color: padButton.isHeld ? root.theme.accentForeground : (!padButton.enabled ? root.theme.muted : (padButton.hasAssignedBinding ? root.theme.muted : root.theme.foreground))
+                    font.pixelSize: padButton.compact ? Math.min(10, Math.max(9, root.theme.textSize - 2)) : (padButton.hasAssignedBinding ? Math.min(10, Math.max(9, root.theme.textSize - 2)) : Math.min(14, Math.max(12, root.theme.textSize + 1)))
                     horizontalAlignment: Text.AlignHCenter
                     elide: Text.ElideRight
                 }
@@ -89,10 +78,10 @@ Item {
                     visible: !padButton.compact && padButton.savedShortcut.length > 0
                     text: padButton.savedShortcut
                     color: padButton.isHeld ? root.theme.accentForeground : (padButton.savedShortcut === "Blank" ? root.theme.muted : root.theme.accent)
-                    font.pixelSize: padButton.actionLabel.length > 0 ? Math.min(10, Math.max(9, root.theme.textSize - 2)) : Math.min(11, Math.max(10, root.theme.textSize - 1))
+                    font.pixelSize: Math.min(11, Math.max(10, root.theme.textSize - 1))
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.WrapAnywhere
-                    maximumLineCount: padButton.actionLabel.length > 0 ? 1 : 2
+                    maximumLineCount: 2
                     elide: Text.ElideRight
                 }
             }

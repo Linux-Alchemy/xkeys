@@ -76,6 +76,7 @@ add_library(xkeys_tartarus_device STATIC src/linux/tartarus_device.cpp)
 target_link_libraries(xkeys_tartarus_device PUBLIC xkeys_linux_input PRIVATE PkgConfig::LIBUDEV)
 
 add_library(xkeys_pad_capture STATIC
+    src/linux/device_discovery.h src/linux/device_discovery.cpp
     src/linux/sleep_monitor.h src/linux/sleep_monitor.cpp
     src/linux/tartarus_port.h src/linux/tartarus_port.cpp
     src/linux/uinput_output.h src/linux/uinput_output.cpp
@@ -123,6 +124,11 @@ target_link_libraries(xkeys_device_identity_test PRIVATE xkeys_tartarus_device Q
 add_test(NAME device_identity COMMAND xkeys_device_identity_test)
 set_tests_properties(device_identity PROPERTIES LABELS device-identity TIMEOUT 30)
 
+add_executable(xkeys_device_discovery_test tests/integration/device_discovery_test.cpp)
+target_link_libraries(xkeys_device_discovery_test PRIVATE xkeys_session Qt6::Test)
+add_test(NAME device_discovery COMMAND xkeys_device_discovery_test)
+set_tests_properties(device_discovery PROPERTIES LABELS discovery TIMEOUT 30)
+
 add_executable(xkeys-record src/service/capture_main.cpp)
 target_link_libraries(xkeys-record PRIVATE xkeys_keyboard_capture)
 
@@ -155,7 +161,15 @@ set_tests_properties(hyprland_context PROPERTIES LABELS recording TIMEOUT 30)
 set_tests_properties(capture_backend hyprland_context PROPERTIES
     ENVIRONMENT_MODIFICATION "__GLX_VENDOR_LIBRARY_NAME=unset:")
 
-set(demo_qml_files qml/Main.qml qml/Keypad.qml qml/TestPopup.qml qml/BindingEditor.qml)
+set(demo_qml_files
+    qml/Main.qml
+    qml/TitleScreen.qml
+    qml/DevicesView.qml
+    qml/DeviceProfilesView.qml
+    qml/ProfilesView.qml
+    qml/Keypad.qml
+    qml/TestPopup.qml
+    qml/BindingEditor.qml)
 foreach(qml_file IN LISTS demo_qml_files)
     get_filename_component(qml_name "${qml_file}" NAME)
     set_source_files_properties("${qml_file}" PROPERTIES QT_RESOURCE_ALIAS "${qml_name}")
@@ -231,13 +245,19 @@ target_link_libraries(xkeys_layout_test PRIVATE xkeys_ui xkeys_uiplugin xkeys_se
 add_test(NAME layout COMMAND xkeys_layout_test)
 set_tests_properties(layout PROPERTIES LABELS "theme;layout")
 
+qt_add_executable(xkeys_navigation_test tests/ui/navigation_test.cpp)
+target_include_directories(xkeys_navigation_test PRIVATE "${PROJECT_SOURCE_DIR}")
+target_link_libraries(xkeys_navigation_test PRIVATE xkeys_ui xkeys_uiplugin xkeys_session Qt6::Test)
+add_test(NAME navigation COMMAND xkeys_navigation_test)
+set_tests_properties(navigation PROPERTIES LABELS navigation)
+
 qt_add_executable(xkeys_recovery_test tests/integration/recovery_test.cpp)
 target_include_directories(xkeys_recovery_test PRIVATE "${PROJECT_SOURCE_DIR}")
 target_link_libraries(xkeys_recovery_test PRIVATE xkeys_ui xkeys_uiplugin xkeys_session Qt6::Test)
 add_test(NAME recovery COMMAND xkeys_recovery_test)
 set_tests_properties(recovery PROPERTIES LABELS recovery)
 
-set_tests_properties(ui_demo ui_recording ui_test_mode ui_profiles ui_binding_editor layout recovery PROPERTIES TIMEOUT 30
+set_tests_properties(ui_demo ui_recording ui_test_mode ui_profiles ui_binding_editor layout navigation recovery PROPERTIES TIMEOUT 30
     ENVIRONMENT
         "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORMTHEME=;QT_QUICK_BACKEND=software;QT_FORCE_STDERR_LOGGING=1"
     ENVIRONMENT_MODIFICATION

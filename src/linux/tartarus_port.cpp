@@ -4,9 +4,7 @@
 #include <QTimer>
 
 #include <algorithm>
-#include <fcntl.h>
 #include <libevdev/libevdev.h>
-#include <libudev.h>
 #include <linux/input.h>
 
 namespace xkeys::pad
@@ -56,7 +54,6 @@ class LinuxTartarusBackend final : public TartarusBackend
     ~LinuxTartarusBackend() override
     {
         m_monitor.reset();
-        m_udev.reset();
         m_handles.closeAll();
     }
 
@@ -134,29 +131,11 @@ class LinuxTartarusBackend final : public TartarusBackend
 
     void close(int source) override { m_handles.close(source); }
 
-    int topologyFd() const override
-    {
-        return m_monitor ? udev_monitor_get_fd(m_monitor.get()) : -1;
-    }
+    int topologyFd() const override { return m_monitor.fd(); }
 
-    void drainTopologyEvents() override
-    {
-        if (!m_monitor) {
-            return;
-        }
-        for (int step = 0; step < 1024; ++step) {
-            UdevDevicePtr device(udev_monitor_receive_device(m_monitor.get()));
-            if (!device) {
-                break;
-            }
-        }
-    }
+    void drainTopologyEvents() override { (void)drainUdevMonitor(m_monitor.monitor.get(), 1024); }
 
-    void closeTopology() override
-    {
-        m_monitor.reset();
-        m_udev.reset();
-    }
+    void closeTopology() override { m_monitor.reset(); }
 
     bool needsPollingFallback() const override { return !m_monitor; }
 
@@ -166,37 +145,11 @@ class LinuxTartarusBackend final : public TartarusBackend
         if (m_monitor) {
             return;
         }
-        UdevPtr ctx(udev_new());
-        if (!ctx) {
-            return;
-        }
-        UdevMonitorPtr monitor(udev_monitor_new_from_netlink(ctx.get(), "udev"));
-        if (!monitor ||
-            udev_monitor_filter_add_match_subsystem_devtype(monitor.get(), "input", nullptr) < 0 ||
-            udev_monitor_filter_add_match_subsystem_devtype(monitor.get(), "usb", "usb_device") <
-                0 ||
-            udev_monitor_enable_receiving(monitor.get()) < 0) {
-            return;
-        }
-        const int fd = udev_monitor_get_fd(monitor.get());
-        if (fd < 0) {
-            return;
-        }
-        const int flags = ::fcntl(fd, F_GETFL, 0);
-        if (flags >= 0) {
-            (void)::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
-        }
-        const int fdFlags = ::fcntl(fd, F_GETFD, 0);
-        if (fdFlags >= 0) {
-            (void)::fcntl(fd, F_SETFD, fdFlags | FD_CLOEXEC);
-        }
-        m_udev = std::move(ctx);
-        m_monitor = std::move(monitor);
+        m_monitor = openUdevMonitor({{"input", nullptr}, {"usb", "usb_device"}});
     }
 
     TartarusHandleGroup m_handles;
-    UdevPtr m_udev;
-    UdevMonitorPtr m_monitor;
+    UdevMonitorHandle m_monitor;
 };
 
 class TartarusDevicePort final : public DevicePort

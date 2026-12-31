@@ -280,12 +280,14 @@ void ServiceClient::readReplies()
 
         if (operation == Operation::Hello || refreshProfilesAfter(operation)) {
             send(Operation::Profiles);
+        } else if (operation == Operation::Profiles && m_state == State::Handshake) {
+            send(Operation::Devices);
         } else if (m_queued) {
             const auto next = std::move(*m_queued);
             m_queued.reset();
             send(next.first, next.second);
         } else {
-            if (operation == Operation::Profiles && m_state == State::Handshake) {
+            if (operation == Operation::Devices && m_state == State::Handshake) {
                 setState(State::Ready);
                 emit ready();
             } else if (operation == Operation::Stop) {
@@ -334,6 +336,17 @@ std::optional<ServiceReply> ServiceClient::decodeReply(const Request &request,
             entries.append(metadata.toVariantMap());
         }
         reply.profiles = std::move(entries);
+        return reply;
+    }
+    if (operation == Operation::Devices) {
+        if (data.size() != 1) {
+            return std::nullopt;
+        }
+        auto parsed = discoveredDevicesFromJson(data.value(QStringLiteral("devices")));
+        if (!parsed) {
+            return std::nullopt;
+        }
+        reply.devices = std::move(*parsed);
         return reply;
     }
     if (operation == Operation::Stop) {

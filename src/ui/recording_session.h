@@ -62,7 +62,8 @@ class RecordingSession : public QObject
     void setWindowActive(bool active);
     void setConflictAcknowledged(bool acknowledged);
     void selectTarget(bool isLayerControl);
-    void startRecording(const Profile &profile, const ControlId &control, int layer);
+    void startRecording(const Profile &profile, const ControlId &control, int layer,
+                        const std::optional<QString> &initialActionLabel = std::nullopt);
     std::optional<Profile> beginSave(const std::optional<Profile> &profile);
     void finishSave(bool ok, const QString &error = {});
     void cancel();

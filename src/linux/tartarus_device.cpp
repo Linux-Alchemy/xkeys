@@ -15,8 +15,8 @@ namespace
 {
 using namespace linux_input;
 
-constexpr int vendorId = 0x1532;
-constexpr int productId = 0x022b;
+constexpr int vendorId = tartarusVendorId;
+constexpr int productId = tartarusProductId;
 
 InterfaceDescriptor inspect(udev_device *node, udev_device *usb)
 {
@@ -62,28 +62,60 @@ InterfaceDescriptor inspect(udev_device *node, udev_device *usb)
 
 bool matchesRole(const InterfaceDescriptor &item)
 {
-    if (item.interfaceClass != 3 || !item.events.contains(EV_KEY) ||
-        !item.events.contains(EV_SYN)) {
+    return matchesTartarusInterfaceRole({item.interfaceNumber, item.interfaceClass,
+                                         item.interfaceSubclass, item.interfaceProtocol,
+                                         item.events, item.keys, item.relativeAxes},
+                                        item.interfaceNumber, true);
+}
+} // namespace
+
+bool matchesTartarusInterfaceRole(const TartarusInterfaceCaps &item, int role,
+                                  bool requireUsbInterfaceMeta)
+{
+    if (!item.events.contains(EV_KEY) || !item.events.contains(EV_SYN)) {
         return false;
     }
-    switch (item.interfaceNumber) {
+    const bool checkUsbMeta = requireUsbInterfaceMeta || item.interfaceNumber >= 0;
+    if (checkUsbMeta && (item.interfaceNumber != role || item.interfaceClass != 3)) {
+        return false;
+    }
+    switch (role) {
     case 0:
-        return item.interfaceSubclass == 1 && item.interfaceProtocol == 1 &&
+        return (!checkUsbMeta || (item.interfaceSubclass == 1 && item.interfaceProtocol == 1)) &&
                item.keys.contains(KEY_A) && item.keys.contains(KEY_Z) &&
                item.keys.contains(KEY_ENTER) && !item.events.contains(EV_REL);
     case 1:
-        return item.interfaceSubclass == 0 && item.interfaceProtocol == 1 &&
+        return (!checkUsbMeta || (item.interfaceSubclass == 0 && item.interfaceProtocol == 1)) &&
                item.keys.contains(KEY_A) && item.keys.contains(KEY_ENTER) &&
                item.events.contains(EV_REL) && item.relativeAxes.contains(REL_HWHEEL);
     case 2:
-        return item.interfaceSubclass == 0 && item.interfaceProtocol == 2 &&
+        return (!checkUsbMeta || (item.interfaceSubclass == 0 && item.interfaceProtocol == 2)) &&
                item.keys.contains(BTN_LEFT) && item.keys.contains(BTN_MIDDLE) &&
                item.events.contains(EV_REL) && item.relativeAxes.contains(REL_WHEEL);
     default:
         return false;
     }
 }
-} // namespace
+
+bool isCompleteTartarusTopology(quint16 vendor, quint16 product,
+                                const QList<TartarusInterfaceCaps> &interfaces,
+                                bool requireUsbInterfaceMeta)
+{
+    if (vendor != tartarusVendorId || product != tartarusProductId || interfaces.size() != 3) {
+        return false;
+    }
+    bool roleMatched[3] = {false, false, false};
+    for (const auto &item : interfaces) {
+        for (int role = 0; role < 3; ++role) {
+            if (!roleMatched[role] &&
+                matchesTartarusInterfaceRole(item, role, requireUsbInterfaceMeta)) {
+                roleMatched[role] = true;
+                break;
+            }
+        }
+    }
+    return roleMatched[0] && roleMatched[1] && roleMatched[2];
+}
 
 Result<DeviceInventory> inventoryTartarus()
 {

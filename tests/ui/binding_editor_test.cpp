@@ -228,9 +228,64 @@ class BindingEditorParityTest : public QObject
             QCOMPARE(controller.bindingLabel(), QStringLiteral("Ctrl+1"));
             QVERIFY(out->batches.isEmpty());
 
-            // Mouse click selects key02; physical wheel tap selects wheelUp; thumb selects thumb.
+            // Already-bound key01 unlocks direct description editing without re-recording:
+            // edit, cancel, reject invalid control chars, clear to empty, add from empty (trimmed),
+            // and cancel cleanly from RecordingSession::State::Error.
+            QVERIFY(controller.canEditActionLabel());
+            QCOMPARE(controller.draftActionLabel(), QStringLiteral("Old action"));
+            QVERIFY(!controller.canSaveDraft());
+            controller.setDraftActionLabel(QStringLiteral("Buy Market"));
+            QVERIFY(controller.canSaveDraft());
+            controller.cancelDraft();
+            QCOMPARE(controller.draftActionLabel(), QStringLiteral("Old action"));
+            QVERIFY(!controller.canSaveDraft());
+            controller.setDraftActionLabel(QStringLiteral("Bad\tLabel"));
+            QVERIFY(!controller.canSaveDraft());
+            controller.cancelDraft();
+            QCOMPARE(controller.draftActionLabel(), QStringLiteral("Old action"));
+            controller.setDraftActionLabel(QString());
+            QVERIFY(controller.canSaveDraft());
+            controller.saveDraft();
+            QTRY_VERIFY_WITH_TIMEOUT(!controller.pending(), 5000);
+            QVERIFY(controller.actionLabel().isEmpty());
+            QCOMPARE(controller.bindingLabel(), QStringLiteral("Ctrl+1"));
+            QVERIFY(controller.draftActionLabel().isEmpty());
+            QVERIFY(!controller.canSaveDraft());
+            controller.setDraftActionLabel(QStringLiteral("  Buy Market  "));
+            QVERIFY(controller.canSaveDraft());
+            controller.saveDraft();
+            QTRY_VERIFY_WITH_TIMEOUT(!controller.pending(), 5000);
+            QCOMPARE(controller.actionLabel(), QStringLiteral("Buy Market"));
+            QCOMPARE(controller.bindingLabel(), QStringLiteral("Ctrl+1"));
+            QCOMPARE(controller.draftActionLabel(), QStringLiteral("Buy Market"));
+            QVERIFY(!controller.canSaveDraft());
+
+            // Cancel from State::Error reverts both the error state and an unsaved description
+            // AND notifies QML bindings after state reset so UI controls never stay stale.
+            auto *rootObject = engine.rootObjects().constFirst();
+            auto *labelField = rootObject->findChild<QObject *>(QStringLiteral("draftActionLabel"));
+            auto *cancelButton =
+                rootObject->findChild<QObject *>(QStringLiteral("cancelRecordingButton"));
+            QVERIFY(labelField != nullptr && cancelButton != nullptr);
+            controller.recordAgain();
+            QCOMPARE(controller.recordingState(), QStringLiteral("Error"));
+            controller.setDraftActionLabel(QStringLiteral("Unsaved During Error"));
+            QCOMPARE(labelField->property("text").toString(),
+                     QStringLiteral("Unsaved During Error"));
+            QVERIFY(cancelButton->property("enabled").toBool());
+            controller.cancelDraft();
+            QCOMPARE(controller.recordingState(), QStringLiteral("Idle"));
+            QCOMPARE(controller.draftActionLabel(), QStringLiteral("Buy Market"));
+            QCOMPARE(labelField->property("text").toString(), QStringLiteral("Buy Market"));
+            QVERIFY(!cancelButton->property("enabled").toBool());
+            QVERIFY(!controller.canSaveDraft());
+
+            // Mouse click selects blank key02 (cannot edit description without a chord);
+            // physical wheel tap selects wheelUp; thumb selects thumb.
             controller.selectControl(QStringLiteral("key02"));
             QCOMPARE(controller.selectedControl(), QStringLiteral("key02"));
+            QVERIFY(!controller.canEditActionLabel());
+            QVERIFY(!controller.canSaveDraft());
             port->send(QStringLiteral("wheelUp"), ControlEventType::Press);
             QTRY_COMPARE_WITH_TIMEOUT(controller.selectedControl(), QStringLiteral("wheelUp"),
                                       5000);

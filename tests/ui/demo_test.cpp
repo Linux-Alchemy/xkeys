@@ -215,7 +215,9 @@ void UiDemoTest::makeAssignedProfile()
 void UiDemoTest::createsEditsAndActivatesExplicitly()
 {
     QVERIFY(QTest::qWaitForWindowExposed(window_));
-    click(QStringLiteral("newProfileButton"));
+    controller_->dismissTitle();
+    click(QStringLiteral("navProfilesButton"));
+    click(QStringLiteral("profilesNewProfileButton"));
     QTRY_VERIFY(findItem(QStringLiteral("newProfileName")) != nullptr);
     auto *name = findItem(QStringLiteral("newProfileName"));
     name->forceActiveFocus();
@@ -299,6 +301,10 @@ void UiDemoTest::createsEditsAndActivatesExplicitly()
     QVERIFY(QMetaObject::invokeMethod(dialog, "accept"));
     QTRY_VERIFY(controller_->profiles().size() == 1 && !controller_->pending());
     QVERIFY(!controller_->hasProfile());
+    QCOMPARE(controller_->currentView(), QStringLiteral("profiles"));
+    controller_->openProfile(alphaId);
+    QTRY_VERIFY(controller_->currentView() == QStringLiteral("workspace") &&
+                controller_->hasProfile() && !controller_->pending());
 
     window_->resize(1000, 780);
     QTest::qWait(100);
@@ -393,6 +399,10 @@ void UiDemoTest::editorClosurePreservesSessionAndRestartRequiresActivation()
     QCOMPARE(controller_->activeProfileId(), profileId);
     QVERIFY(controller_->heldControls().isEmpty());
     QCOMPARE(controller_->heldOutputLabel(), QStringLiteral("None"));
+    controller_->dismissTitle();
+    controller_->openProfile(profileId);
+    QTRY_VERIFY(controller_->currentView() == QStringLiteral("workspace") &&
+                !controller_->pending());
     clickControl(QStringLiteral("key01"));
     QTRY_VERIFY(!controller_->pending());
     QCOMPARE(controller_->bindingLabel(), QStringLiteral("Ctrl+Alt+E"));
@@ -483,6 +493,10 @@ void UiDemoTest::waitsForAcknowledgementAndRejectsWrongReply()
                                    {QStringLiteral("name"), QStringLiteral("Alpha")},
                                    {QStringLiteral("revision"), 1},
                                    {QStringLiteral("thumbLayer"), false}}}}});
+    QTRY_VERIFY(peer->canReadLine());
+    request = QJsonDocument::fromJson(peer->readLine()).object();
+    QCOMPARE(request.value(QStringLiteral("op")).toString(), QStringLiteral("devices"));
+    reply({{QStringLiteral("devices"), QJsonArray{}}});
     QTRY_VERIFY(client.connected() && !client.pending());
     if (fault == QStringLiteral("id"))
         client.simulate(QStringLiteral("key01"), false);

@@ -164,8 +164,15 @@ CharDeviceInfo inspectCharDevice(const QString &path, quint64 expectedDeviceNumb
     return result;
 }
 
-Result<void>
-enumerateUsbInputNodes(const std::function<void(udev_device *node, udev_device *usb)> &visitor)
+int UdevMonitorHandle::fd() const { return monitor ? udev_monitor_get_fd(monitor.get()) : -1; }
+
+void UdevMonitorHandle::reset()
+{
+    monitor.reset();
+    udev.reset();
+}
+
+Result<void> enumerateInputNodes(const std::function<void(udev_device *node)> &visitor)
 {
     const Udev context(udev_new());
     if (!context) {
@@ -198,12 +205,70 @@ enumerateUsbInputNodes(const std::function<void(udev_device *node, udev_device *
             // detect the missing interface and fail closed.
             continue;
         }
-        auto *usb = udev_device_get_parent_with_subsystem_devtype(node.get(), "usb", "usb_device");
-        if (usb) {
-            visitor(node.get(), usb);
-        }
+        visitor(node.get());
     }
     return Result<void>::success();
+}
+
+Result<void>
+enumerateUsbInputNodes(const std::function<void(udev_device *node, udev_device *usb)> &visitor)
+{
+    return enumerateInputNodes([&visitor](udev_device *node) {
+        auto *usb = udev_device_get_parent_with_subsystem_devtype(node, "usb", "usb_device");
+        if (usb) {
+            visitor(node, usb);
+        }
+    });
+}
+
+UdevMonitorHandle openUdevMonitor(const QList<std::pair<const char *, const char *>> &filters)
+{
+    UdevPtr ctx(udev_new());
+    if (!ctx) {
+        return {};
+    }
+    UdevMonitorPtr monitor(udev_monitor_new_from_netlink(ctx.get(), "udev"));
+    if (!monitor) {
+        return {};
+    }
+    for (const auto &[subsystem, devtype] : filters) {
+        if (udev_monitor_filter_add_match_subsystem_devtype(monitor.get(), subsystem, devtype) <
+            0) {
+            return {};
+        }
+    }
+    if (udev_monitor_enable_receiving(monitor.get()) < 0) {
+        return {};
+    }
+    const int fd = udev_monitor_get_fd(monitor.get());
+    if (fd < 0) {
+        return {};
+    }
+    const int flags = ::fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) {
+        (void)::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    }
+    const int fdFlags = ::fcntl(fd, F_GETFD, 0);
+    if (fdFlags >= 0) {
+        (void)::fcntl(fd, F_SETFD, fdFlags | FD_CLOEXEC);
+    }
+    return {std::move(ctx), std::move(monitor)};
+}
+
+bool drainUdevMonitor(udev_monitor *monitor, int limit)
+{
+    if (!monitor) {
+        return false;
+    }
+    bool received = false;
+    for (int step = 0; step < limit; ++step) {
+        const Device device(udev_monitor_receive_device(monitor));
+        if (!device) {
+            break;
+        }
+        received = true;
+    }
+    return received;
 }
 
 qint64 monotonicTimeUs()

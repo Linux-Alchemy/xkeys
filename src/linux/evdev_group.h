@@ -12,6 +12,7 @@
 #include <linux/input.h>
 #include <memory>
 #include <optional>
+#include <utility>
 
 struct libevdev;
 struct udev;
@@ -76,8 +77,20 @@ std::optional<QList<unsigned long>> parseCapabilityWords(const QString &raw, int
 std::optional<QSet<int>> parseCapabilitySet(const QString &raw, int maxBits);
 CharDeviceInfo inspectCharDevice(const QString &path, quint64 expectedDeviceNumber);
 
+struct UdevMonitorHandle {
+    UdevPtr udev;
+    UdevMonitorPtr monitor;
+
+    int fd() const;
+    explicit operator bool() const { return monitor != nullptr; }
+    void reset();
+};
+
+Result<void> enumerateInputNodes(const std::function<void(udev_device *node)> &visitor);
 Result<void>
 enumerateUsbInputNodes(const std::function<void(udev_device *node, udev_device *usb)> &visitor);
+UdevMonitorHandle openUdevMonitor(const QList<std::pair<const char *, const char *>> &filters);
+bool drainUdevMonitor(udev_monitor *monitor, int limit = 256);
 
 qint64 monotonicTimeUs();
 bool writeBoundedFrame(int fd, const QByteArray &bytes, qsizetype maxBytes, int timeoutMs = 100);
