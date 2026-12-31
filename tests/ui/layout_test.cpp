@@ -312,13 +312,35 @@ class UiLayoutTest : public QObject
         QVERIFY(editBtn != nullptr && !editBtn->property("highlighted").toBool());
         QVERIFY(deactivateBtn != nullptr && !deactivateBtn->property("highlighted").toBool());
 
-        // Check action labels are surfaced on tiles alongside saved shortcuts.
+        // Action labels remain available for tooltips, Edit panel, and Test popup, while the
+        // keypad tile itself displays only the key number and saved shortcut.
         auto *key01 = findItem(window, QStringLiteral("pad-key01"));
         auto *key02 = findItem(window, QStringLiteral("pad-key02"));
         auto *key05 = findItem(window, QStringLiteral("pad-key05"));
         QVERIFY(key01 != nullptr);
         QCOMPARE(key01->property("actionLabel").toString(), QStringLiteral("Break even"));
         QCOMPARE(key01->property("savedShortcut").toString(), QStringLiteral("Ctrl+Alt+E"));
+        QVERIFY(
+            key01->property("tooltipSummary").toString().contains(QStringLiteral("Break even")));
+        const auto tileTexts = [](QQuickItem *tile) {
+            QStringList texts;
+            QList<QQuickItem *> pending{tile};
+            while (!pending.isEmpty()) {
+                QQuickItem *item = pending.takeLast();
+                if (item->isVisible() && item->metaObject()->indexOfProperty("text") >= 0 &&
+                    item != tile) {
+                    const QString value = item->property("text").toString();
+                    if (!value.isEmpty()) {
+                        texts.append(value);
+                    }
+                }
+                pending.append(item->childItems());
+            }
+            return texts;
+        };
+        const QStringList key01Texts = tileTexts(key01);
+        QVERIFY(key01Texts.contains(QStringLiteral("Ctrl+Alt+E")));
+        QVERIFY(!key01Texts.contains(QStringLiteral("Break even")));
         QVERIFY(key02 != nullptr);
         QCOMPARE(key02->property("actionLabel").toString(),
                  QStringLiteral("Flatten All Open Trading Positions Immediately On All Connected "
@@ -351,6 +373,7 @@ class UiLayoutTest : public QObject
         controller.selectControl(QStringLiteral("thumb"));
         QTRY_COMPARE_WITH_TIMEOUT(controller.selectedControl(), QStringLiteral("thumb"), 5000);
         QVERIFY(controller.actionLabel().isEmpty());
+        QVERIFY(controller.draftActionLabel().isEmpty());
 
         controller.selectControl(QStringLiteral("key01"));
         QTRY_COMPARE_WITH_TIMEOUT(controller.selectedControl(), QStringLiteral("key01"), 5000);

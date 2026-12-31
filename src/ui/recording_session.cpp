@@ -126,7 +126,7 @@ bool RecordingSession::validDraft(const std::optional<Profile> &profile) const
              .contains(m_target->control)) {
         return false;
     }
-    return static_cast<bool>(validateBinding({m_draftActionLabel, m_draftCodes}));
+    return static_cast<bool>(validateBinding({m_draftActionLabel.trimmed(), m_draftCodes}));
 }
 
 bool RecordingSession::canSaveDraft(const std::optional<Profile> &profile) const
@@ -259,7 +259,8 @@ void RecordingSession::selectTarget(bool isLayerControl)
             QStringLiteral("Choose your recording device, then click Start recording."));
 }
 
-void RecordingSession::startRecording(const Profile &profile, const ControlId &control, int layer)
+void RecordingSession::startRecording(const Profile &profile, const ControlId &control, int layer,
+                                      const std::optional<QString> &initialActionLabel)
 {
     if (!m_windowActive) {
         discard(State::Error, QStringLiteral("Focus the editor before recording."));
@@ -285,8 +286,8 @@ void RecordingSession::startRecording(const Profile &profile, const ControlId &c
     discard(State::Preparing, QStringLiteral("Preparing keyboard. Wait before pressing keys."));
     m_target = Target{profile.id, profile.revision, control, layer};
     m_targetProfile = profile;
-    m_draftActionLabel =
-        profile.layers.at(static_cast<std::size_t>(layer - 1)).value(control).label;
+    m_draftActionLabel = initialActionLabel.value_or(
+        profile.layers.at(static_cast<std::size_t>(layer - 1)).value(control).label);
     m_layoutKeyboardId.clear();
     m_context->refresh(*keyboard);
 }
@@ -298,7 +299,7 @@ std::optional<Profile> RecordingSession::beginSave(const std::optional<Profile> 
     }
     auto updated = *profile;
     updated.layers.at(static_cast<std::size_t>(m_target->layer - 1))
-        .insert(m_target->control, {m_draftActionLabel, m_draftCodes});
+        .insert(m_target->control, {m_draftActionLabel.trimmed(), m_draftCodes});
     setState(State::Saving, QStringLiteral("Saving shortcut."));
     return updated;
 }
@@ -383,7 +384,7 @@ void RecordingSession::finishCapture(const QList<int> &codes)
     if (codes.isEmpty() || label.isEmpty() || m_target->layer < 1 || m_target->layer > 2 ||
         !m_targetProfile->layers.at(static_cast<std::size_t>(m_target->layer - 1))
              .contains(m_target->control) ||
-        !validateBinding({m_draftActionLabel, codes})) {
+        !validateBinding({QString{}, codes})) {
         discard(State::Error,
                 QStringLiteral("The recorded keys could not be mapped to a shortcut."));
         return;

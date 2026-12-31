@@ -250,27 +250,52 @@ Rectangle {
                     font.pixelSize: Math.max(10, root.theme.textSize - 1)
                     wrapMode: Text.Wrap
                 }
+                Text {
+                    textFormat: Text.PlainText
+                    Layout.fillWidth: true
+                    text: qsTr("KEY DESCRIPTION (OPTIONAL)")
+                    color: root.theme.muted
+                    font.pixelSize: Math.max(10, root.theme.textSize - 1)
+                    font.letterSpacing: 0.8
+                }
                 TextField {
                     id: actionLabelInput
                     objectName: "draftActionLabel"
                     Layout.fillWidth: true
                     implicitHeight: 38
-                    placeholderText: qsTr("Optional action label")
                     text: root.controller.draftActionLabel
-                    enabled: root.controller.recordingState === "Draft"
+                    enabled: root.controller.canEditActionLabel
                     maximumLength: 80
                     color: root.theme.foreground
-                    placeholderTextColor: root.theme.muted
+                    verticalAlignment: TextInput.AlignVCenter
                     leftPadding: 10
                     rightPadding: 10
+                    topPadding: 0
+                    bottomPadding: 0
                     background: Rectangle {
                         color: root.theme.background
                         border.color: actionLabelInput.activeFocus ? root.theme.accent : root.theme.border
                         border.width: actionLabelInput.activeFocus ? 2 : 1
                         radius: Math.min(4, root.theme.radius)
                         opacity: actionLabelInput.enabled ? 1.0 : 0.55
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 10
+                            visible: actionLabelInput.text.length === 0 && actionLabelInput.preeditText.length === 0
+                            textFormat: Text.PlainText
+                            text: qsTr("e.g. Buy Market")
+                            color: root.theme.muted
+                            font: actionLabelInput.font
+                            elide: Text.ElideRight
+                        }
                     }
                     onTextEdited: root.controller.draftActionLabel = text
+                    onAccepted: if (root.controller.canSaveDraft)
+                        root.controller.saveDraft()
                 }
             }
         }
@@ -307,7 +332,7 @@ Rectangle {
                 objectName: "cancelRecordingButton"
                 text: root.controller.recordingBusy ? qsTr("Cancel recording") : qsTr("Cancel draft")
                 Layout.fillWidth: true
-                enabled: root.controller.recordingState !== "Idle" && root.controller.recordingState !== "Saving"
+                enabled: (root.controller.recordingState !== "Idle" || root.controller.canSaveDraft || (root.controller.canEditActionLabel && root.controller.draftActionLabel !== root.controller.actionLabel)) && root.controller.recordingState !== "Saving"
                 onClicked: root.controller.cancelDraft()
             }
             EditorButton {

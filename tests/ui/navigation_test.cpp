@@ -311,7 +311,7 @@ class UiNavigationTest final : public QObject
   private slots:
     void titleScreenAutoDismissesAndClickOrKeySkipsAndRefocusNeverReplays()
     {
-        // 1. Auto-dismisses after ~750 ms and refocus never replays TitleScreen.
+        // 1. Auto-dismisses after ~3 s and refocus never replays TitleScreen.
         {
             Theme theme;
             Controller controller;
@@ -333,9 +333,15 @@ class UiNavigationTest final : public QObject
 
             QCOMPARE(controller.currentView(), QStringLiteral("title"));
             auto *titleScreen = findItem(window, QStringLiteral("titleScreen"));
+            auto *progressTrack = findItem(window, QStringLiteral("titleProgressTrack"));
+            auto *loadingLabel = findItem(window, QStringLiteral("titleLoadingLabel"));
             QVERIFY(titleScreen != nullptr && titleScreen->isVisible());
+            QVERIFY(progressTrack != nullptr && progressTrack->isVisible());
+            QVERIFY(loadingLabel != nullptr && loadingLabel->isVisible());
+            QVERIFY(
+                loadingLabel->property("text").toString().startsWith(QStringLiteral("Loading")));
 
-            QTRY_COMPARE_WITH_TIMEOUT(controller.currentView(), QStringLiteral("devices"), 2000);
+            QTRY_COMPARE_WITH_TIMEOUT(controller.currentView(), QStringLiteral("devices"), 5000);
             QVERIFY(!titleScreen->isVisible());
 
             // Simulating omarchy-launch-or-focus deactivation/reactivation must NEVER replay title.
@@ -347,7 +353,7 @@ class UiNavigationTest final : public QObject
             QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QLatin1Char('\n'))));
         }
 
-        // 2. Immediate mouse click skips TitleScreen well before the 750 ms timer.
+        // 2. Immediate mouse click skips TitleScreen well before the 3 s timer.
         {
             Theme theme;
             Controller controller;
@@ -366,7 +372,7 @@ class UiNavigationTest final : public QObject
             QCOMPARE(controller.currentView(), QStringLiteral("devices"));
         }
 
-        // 3. Immediate keypress skips TitleScreen well before the 750 ms timer.
+        // 3. Immediate keypress skips TitleScreen well before the 3 s timer.
         {
             Theme theme;
             Controller controller;

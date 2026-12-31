@@ -76,6 +76,7 @@ class Controller : public QObject
     Q_PROPERTY(QVariantMap controlActionLabels READ controlActionLabels NOTIFY controlLabelsChanged)
     Q_PROPERTY(QString draftActionLabel READ draftActionLabel WRITE setDraftActionLabel NOTIFY
                    recordingChanged)
+    Q_PROPERTY(bool canEditActionLabel READ canEditActionLabel NOTIFY recordingChanged)
     Q_PROPERTY(int recordingRemainingSeconds READ recordingRemainingSeconds NOTIFY recordingChanged)
 
   public:
@@ -138,6 +139,7 @@ class Controller : public QObject
     QVariantMap controlActionLabels() const;
     QString draftActionLabel() const;
     void setDraftActionLabel(const QString &label);
+    bool canEditActionLabel() const;
     int recordingRemainingSeconds() const;
 
     Q_INVOKABLE void refreshRecordingKeyboards();
@@ -203,6 +205,8 @@ class Controller : public QObject
     QJsonObject selectedVersion() const;
     bool canChange() const;
     bool canNavigate() const;
+    bool canSaveLabelOnly() const;
+    void syncLabelDraft();
     void setCurrentView(const QString &view);
     void clearPendingNavigation();
     QVariantMap deviceToVariantMap(const DiscoveredDevice &device) const;
@@ -224,6 +228,7 @@ class Controller : public QObject
     std::optional<Profile> m_selected;
     QString m_editControl;
     int m_editLayer = 1;
+    QString m_labelDraft;
     bool m_editLease = false;
     bool m_unexpectedLiveLoss = false;
     bool m_hideGenericDisconnectError = false;

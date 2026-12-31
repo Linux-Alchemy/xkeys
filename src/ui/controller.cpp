@@ -352,16 +352,64 @@ QString Controller::recordingState() const { return m_recording.stateName(); }
 QString Controller::recordingMessage() const { return m_recording.message(); }
 QString Controller::draftChord() const { return m_recording.draftChord(); }
 bool Controller::recordingBusy() const { return m_recording.busy(); }
-bool Controller::canSaveDraft() const { return m_recording.canSaveDraft(m_selected); }
+bool Controller::canSaveDraft() const
+{
+    return m_recording.canSaveDraft(m_selected) || canSaveLabelOnly();
+}
 bool Controller::canAcknowledgeConflict() const { return m_recording.validDraft(m_selected); }
 QStringList Controller::bindingConflicts() const { return m_recording.conflicts(); }
 bool Controller::conflictsChecked() const { return m_recording.conflictsChecked(); }
 QString Controller::conflictCheckNote() const { return m_recording.conflictCheckNote(); }
 bool Controller::conflictAcknowledged() const { return m_recording.conflictAcknowledged(); }
-QString Controller::draftActionLabel() const { return m_recording.draftActionLabel(); }
+QString Controller::draftActionLabel() const
+{
+    if (m_recording.state() == RecordingSession::State::Draft ||
+        m_recording.state() == RecordingSession::State::Saving || m_recording.busy()) {
+        return m_recording.draftActionLabel();
+    }
+    if (editing() && !m_editControl.isEmpty() && !(thumbLayer() && isLayerControl(m_editControl))) {
+        return m_labelDraft;
+    }
+    return {};
+}
 void Controller::setDraftActionLabel(const QString &label)
 {
-    m_recording.setDraftActionLabel(label);
+    if (m_recording.state() == RecordingSession::State::Draft) {
+        m_recording.setDraftActionLabel(label);
+        return;
+    }
+    if (!canEditActionLabel() || m_labelDraft == label) {
+        return;
+    }
+    m_labelDraft = label;
+    emit recordingChanged();
+}
+bool Controller::canEditActionLabel() const
+{
+    if (m_recording.state() == RecordingSession::State::Draft) {
+        return true;
+    }
+    return editing() && !m_editControl.isEmpty() && !pending() && !m_recording.busy() &&
+           !m_recording.saving() && !(thumbLayer() && isLayerControl(m_editControl)) &&
+           !editBinding().chord.isEmpty();
+}
+bool Controller::canSaveLabelOnly() const
+{
+    if (!canEditActionLabel() || m_recording.state() == RecordingSession::State::Draft) {
+        return false;
+    }
+    const QString trimmed = m_labelDraft.trimmed();
+    if (trimmed == editBinding().label.trimmed()) {
+        return false;
+    }
+    return static_cast<bool>(validateBinding({trimmed, editBinding().chord}));
+}
+void Controller::syncLabelDraft()
+{
+    m_labelDraft =
+        (editing() && !m_editControl.isEmpty() && !(thumbLayer() && isLayerControl(m_editControl)))
+            ? editBinding().label
+            : QString{};
 }
 int Controller::recordingRemainingSeconds() const { return m_recording.remainingSeconds(); }
 
@@ -417,6 +465,7 @@ void Controller::beginEdit(const QString &controlId, int layer)
     }
 
     m_editControl = controlId;
+    syncLabelDraft();
     setError({});
     emit profileChanged();
     emit resolutionChanged();
@@ -429,21 +478,42 @@ void Controller::recordAgain()
         (thumbLayer() && isLayerControl(m_editControl))) {
         return;
     }
-    m_recording.startRecording(*m_selected, m_editControl, m_editLayer);
+    m_recording.startRecording(*m_selected, m_editControl, m_editLayer, draftActionLabel());
 }
 
 void Controller::saveDraft()
 {
-    const auto updated = m_recording.beginSave(m_selected);
-    if (updated) {
-        saveProfile(*updated);
+    if (m_recording.state() == RecordingSession::State::Draft) {
+        const auto updated = m_recording.beginSave(m_selected);
+        if (updated) {
+            saveProfile(*updated);
+        }
+        return;
+    }
+    if (canSaveLabelOnly()) {
+        Binding updated = editBinding();
+        updated.label = m_labelDraft.trimmed();
+        updateBinding(updated);
     }
 }
 
 void Controller::cancelDraft()
 {
-    if (!m_recording.saving()) {
+    if (m_recording.saving()) {
+        return;
+    }
+    const QString saved =
+        (editing() && !m_editControl.isEmpty() && !(thumbLayer() && isLayerControl(m_editControl)))
+            ? editBinding().label
+            : QString{};
+    const bool labelChanged = m_labelDraft != saved;
+    const bool willEmit = m_recording.state() != RecordingSession::State::Idle &&
+                          m_recording.state() != RecordingSession::State::Stopping;
+    syncLabelDraft();
+    if (willEmit) {
         m_recording.cancel();
+    } else if (labelChanged) {
+        emit recordingChanged();
     }
 }
 
@@ -628,6 +698,7 @@ void Controller::setEditLayer(int layer)
         layer != m_editLayer) {
         m_recording.discard();
         m_editLayer = layer;
+        syncLabelDraft();
         emit profileChanged();
         emit controlLabelsChanged();
         emit resolutionChanged();
@@ -794,6 +865,7 @@ void Controller::handleReply(const ServiceReply &reply)
     if (reply.operation == Operation::SaveProfile) {
         m_recording.finishSave(true);
     }
+    syncLabelDraft();
     if (reply.operation == Operation::LoadProfile || reply.operation == Operation::CreateProfile ||
         reply.operation == Operation::Edit) {
         clearPendingNavigation();
@@ -912,6 +984,7 @@ void Controller::clearRuntime()
     clearEditLease();
     m_editControl.clear();
     m_editLayer = 1;
+    m_labelDraft.clear();
     m_snapshot = {};
     m_resolution = {};
     emit simulationChanged();
@@ -924,6 +997,7 @@ void Controller::clearRuntime()
 void Controller::clearEditLease()
 {
     m_editLease = false;
+    m_labelDraft.clear();
     m_recording.cancel();
 }
 
