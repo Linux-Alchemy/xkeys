@@ -38,6 +38,8 @@ class Controller : public QObject
     Q_PROPERTY(QVariantList controls READ controls CONSTANT)
     Q_PROPERTY(QVariantList profiles READ profiles NOTIFY profilesChanged)
     Q_PROPERTY(QVariantList discoveredDevices READ discoveredDevices NOTIFY devicesChanged)
+    Q_PROPERTY(
+        QVariantList availableDevicesForPicker READ availableDevicesForPicker NOTIFY devicesChanged)
     Q_PROPERTY(QString currentView READ currentView NOTIFY navigationChanged)
     Q_PROPERTY(QString inspectedDeviceId READ inspectedDeviceId NOTIFY navigationChanged)
     Q_PROPERTY(QVariantMap inspectedDevice READ inspectedDevice NOTIFY inspectedDeviceChanged)
@@ -46,6 +48,19 @@ class Controller : public QObject
     Q_PROPERTY(QString selectedProfileId READ selectedProfileId NOTIFY profileChanged)
     Q_PROPERTY(QString selectedProfileName READ selectedProfileName NOTIFY profileChanged)
     Q_PROPERTY(bool hasProfile READ hasProfile NOTIFY profileChanged)
+    Q_PROPERTY(QString activeDeviceTabId READ activeDeviceTabId NOTIFY profileChanged)
+    Q_PROPERTY(QVariantList selectedProfileDevices READ selectedProfileDevices NOTIFY
+                   selectedDevicesChanged)
+    Q_PROPERTY(QVariantList manageableProfileDevices READ manageableProfileDevices NOTIFY
+                   selectedDevicesChanged)
+    Q_PROPERTY(bool selectedDeviceIsGeneric READ selectedDeviceIsGeneric NOTIFY profileChanged)
+    Q_PROPERTY(bool selectedDeviceSupportsThumbLayer READ selectedDeviceSupportsThumbLayer NOTIFY
+                   profileChanged)
+    Q_PROPERTY(
+        bool selectedDeviceConnected READ selectedDeviceConnected NOTIFY selectedDevicesChanged)
+    Q_PROPERTY(
+        QString selectedDeviceDisplayName READ selectedDeviceDisplayName NOTIFY profileChanged)
+    Q_PROPERTY(QVariantList genericControls READ genericControls NOTIFY genericControlsChanged)
     Q_PROPERTY(bool thumbLayer READ thumbLayer NOTIFY profileChanged)
     Q_PROPERTY(int editLayer READ editLayer NOTIFY profileChanged)
     Q_PROPERTY(QString activeProfileId READ activeProfileId NOTIFY simulationChanged)
@@ -103,6 +118,7 @@ class Controller : public QObject
     QVariantList controls() const;
     QVariantList profiles() const;
     QVariantList discoveredDevices() const;
+    QVariantList availableDevicesForPicker() const;
     QString currentView() const;
     QString inspectedDeviceId() const;
     QVariantMap inspectedDevice() const;
@@ -110,6 +126,14 @@ class Controller : public QObject
     QString selectedProfileId() const;
     QString selectedProfileName() const;
     bool hasProfile() const;
+    QString activeDeviceTabId() const;
+    QVariantList selectedProfileDevices() const;
+    QVariantList manageableProfileDevices() const;
+    bool selectedDeviceIsGeneric() const;
+    bool selectedDeviceSupportsThumbLayer() const;
+    bool selectedDeviceConnected() const;
+    QString selectedDeviceDisplayName() const;
+    QVariantList genericControls() const;
     bool thumbLayer() const;
     int editLayer() const;
     QString activeProfileId() const;
@@ -158,6 +182,13 @@ class Controller : public QObject
     Q_INVOKABLE void openProfile(const QString &profileId);
 
     Q_INVOKABLE void createProfile(const QString &name);
+    Q_INVOKABLE void createProfileForDevices(const QString &name, const QStringList &deviceIds);
+    Q_INVOKABLE void setActiveDeviceTab(const QString &deviceId);
+    Q_INVOKABLE void addDeviceToEditDraft(const QString &deviceId);
+    Q_INVOKABLE void removeDeviceFromEditDraft(const QString &deviceId);
+    Q_INVOKABLE void setEditProfileDevices(const QStringList &deviceIds);
+    Q_INVOKABLE bool isValidGenericControlToken(const QString &token) const;
+    Q_INVOKABLE QString friendlyControlName(const QString &controlId) const;
     Q_INVOKABLE void selectProfile(const QString &id);
     Q_INVOKABLE void renameSelected(const QString &name);
     Q_INVOKABLE void deleteSelected();
@@ -185,6 +216,8 @@ class Controller : public QObject
     void navigationChanged();
     void inspectedDeviceChanged();
     void profileChanged();
+    void selectedDevicesChanged();
+    void genericControlsChanged();
     void simulationChanged();
     void recordingChanged();
     void controlLabelsChanged();
@@ -209,8 +242,13 @@ class Controller : public QObject
     void syncLabelDraft();
     void setCurrentView(const QString &view);
     void clearPendingNavigation();
+    void invalidateViewCaches() const;
     QVariantMap deviceToVariantMap(const DiscoveredDevice &device) const;
     bool hasDevice(const QString &deviceId) const;
+    bool isDeviceConnected(const DeviceEntry &entry) const;
+    bool resolveDeviceDescriptor(const QString &deviceId, DeviceId &specIdOut,
+                                 QString &displayNameOut) const;
+    bool reconcileActiveDeviceTab(const ProfileId &previousProfileId, bool preferInspected);
     const DeviceEntry *selectedDevice() const;
     DeviceEntry *selectedDevice(Profile &profile) const;
     const DeviceSpec *currentSpec() const;
@@ -228,12 +266,18 @@ class Controller : public QObject
     QString m_pendingView;
     QString m_pendingInspectedDeviceId;
     std::optional<Profile> m_selected;
+    DeviceId m_activeDeviceTabId;
     QString m_editControl;
     int m_editLayer = 1;
     QString m_labelDraft;
     bool m_editLease = false;
     bool m_unexpectedLiveLoss = false;
     bool m_hideGenericDisconnectError = false;
+    mutable std::optional<QVariantList> m_discoveredDevicesCache;
+    mutable std::optional<QVariantList> m_availableDevicesCache;
+    mutable std::optional<QVariantList> m_selectedProfileDevicesCache;
+    mutable std::optional<QVariantList> m_manageableDevicesCache;
+    mutable std::optional<QVariantList> m_genericControlsCache;
 };
 
 } // namespace xkeys

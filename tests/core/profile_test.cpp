@@ -547,6 +547,16 @@ void ProfileTest::rejectsMalformedSchema_data()
     }
     object = valid;
     {
+        auto devices = valid.value(QStringLiteral("devices")).toArray();
+        auto discoveredTartarus = devices.at(0).toObject();
+        discoveredTartarus.insert(QStringLiteral("deviceId"),
+                                  QStringLiteral("dev:0003:1532:022b:788027903903"));
+        devices.append(discoveredTartarus);
+        object.insert(QStringLiteral("devices"), devices);
+        QTest::newRow("legacy spec and discovered hardware duplicate") << object;
+    }
+    object = valid;
+    {
         QJsonArray nineDevices;
         for (int i = 0; i < maxProfileDevices + 1; ++i) {
             nineDevices.append(QJsonObject{
@@ -903,6 +913,14 @@ void ProfileTest::validatesIpcV4MetadataCreateArgsAndFrameLimit()
     const QJsonObject meta = ipc::metadataToJson(profile);
     QVERIFY(ipc::validMetadata(meta));
     QCOMPARE(meta.value(QStringLiteral("devices")).toArray().size(), 2);
+
+    // Distinct physical units sharing a registered spec stay distinct; legacy bare-spec collapses.
+    QVERIFY(!sameProfileDevice(QStringLiteral("dev:0003:1532:022b:111111111111"), defaultDeviceId(),
+                               QStringLiteral("dev:0003:1532:022b:222222222222"),
+                               defaultDeviceId()));
+    QVERIFY(sameProfileDevice(defaultDeviceId(), defaultDeviceId(),
+                              QStringLiteral("dev:0003:1532:022b:111111111111"),
+                              defaultDeviceId()));
 
     // Reject legacy v3 metadata shape and malformed v4 metadata.
     QJsonObject v3Meta{{QStringLiteral("id"), firstId},

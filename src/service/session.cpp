@@ -892,10 +892,11 @@ QJsonObject LiveSession::mutate(const Request &request)
             }
             m_state.reason = QStringLiteral(
                 "Editing profile. Bind by feel is currently available for Razer Tartarus V2.");
-            emitStateChanged();
         } else if (!m_editNeedsTartarus && needsTartarus) {
             m_editNeedsTartarus = true;
-            if (m_port) {
+            if (m_suspended) {
+                m_state.reason = QStringLiteral("Suspended. Waiting for resume.");
+            } else if (m_port) {
                 const auto padReady = ensurePadNeutralOrAcquire(
                     QStringLiteral("Release all Tartarus controls before entering Edit mode."));
                 if (padReady) {
@@ -908,7 +909,6 @@ QJsonObject LiveSession::mutate(const Request &request)
                                          .arg(padReady.error().message);
                 }
             }
-            emitStateChanged();
         }
         return reply;
     }
@@ -1458,8 +1458,11 @@ void ServiceServer::consume(QLocalSocket &socket)
             request.operation != Operation::LoadProfile) {
             const Snapshot after = m_session->snapshot();
             if (before != after && reply.value(QStringLiteral("ok")).toBool()) {
+                const bool replyCarriesState = reply.value(QStringLiteral("data"))
+                                                   .toObject()
+                                                   .contains(QStringLiteral("state"));
                 broadcast(ServerEvent{EventKind::StateChanged, after, std::nullopt, {}, {}},
-                          &socket);
+                          replyCarriesState ? &socket : nullptr);
             }
         }
     }

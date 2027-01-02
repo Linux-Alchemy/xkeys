@@ -578,7 +578,8 @@ bool validMetadata(const QJsonObject &object)
     if (devices.isEmpty() || devices.size() > maxProfileDevices) {
         return false;
     }
-    QSet<DeviceId> seenIds;
+    QList<std::pair<DeviceId, DeviceId>> seenDevices;
+    seenDevices.reserve(devices.size());
     for (const auto item : devices) {
         if (!item.isObject()) {
             return false;
@@ -593,12 +594,15 @@ bool validMetadata(const QJsonObject &object)
             return false;
         }
         const DeviceId deviceId = deviceIdVal.toString();
-        if (seenIds.contains(deviceId) ||
-            !validateDeviceDescriptor(deviceId, specIdVal.toString(), displayNameVal.toString(),
-                                      thumbLayerVal.toBool())) {
+        const DeviceId specId = specIdVal.toString();
+        const bool duplicate = std::ranges::any_of(seenDevices, [&](const auto &seen) {
+            return sameProfileDevice(seen.first, seen.second, deviceId, specId);
+        });
+        if (duplicate || !validateDeviceDescriptor(deviceId, specId, displayNameVal.toString(),
+                                                   thumbLayerVal.toBool())) {
             return false;
         }
-        seenIds.insert(deviceId);
+        seenDevices.append({deviceId, specId});
     }
     return true;
 }
@@ -614,7 +618,6 @@ std::optional<QList<DeviceEntry>> createDevicesFromJson(const QJsonValue &value)
     }
     QList<DeviceEntry> entries;
     entries.reserve(array.size());
-    QSet<DeviceId> seenIds;
     for (const auto item : array) {
         if (!item.isObject()) {
             return std::nullopt;
@@ -630,11 +633,12 @@ std::optional<QList<DeviceEntry>> createDevicesFromJson(const QJsonValue &value)
         const DeviceId deviceId = deviceIdVal.toString();
         const DeviceId specId = specIdVal.toString();
         const QString displayName = displayNameVal.toString();
-        if (seenIds.contains(deviceId) ||
-            !validateDeviceDescriptor(deviceId, specId, displayName, false)) {
+        const bool duplicate = std::ranges::any_of(entries, [&](const DeviceEntry &existing) {
+            return sameProfileDevice(existing.deviceId, existing.specId, deviceId, specId);
+        });
+        if (duplicate || !validateDeviceDescriptor(deviceId, specId, displayName, false)) {
             return std::nullopt;
         }
-        seenIds.insert(deviceId);
         entries.append(makeBlankDeviceEntry(deviceId, specId, displayName));
     }
     return entries;

@@ -11,25 +11,6 @@
 namespace xkeys
 {
 
-namespace
-{
-const DeviceEntry *targetDevice(const Profile &profile)
-{
-    if (const auto *tartarus = profile.findSpec(defaultDeviceId())) {
-        return tartarus;
-    }
-    return profile.primaryDevice();
-}
-
-DeviceEntry *targetDevice(Profile &profile)
-{
-    if (auto *tartarus = profile.findSpec(defaultDeviceId())) {
-        return tartarus;
-    }
-    return profile.primaryDevice();
-}
-} // namespace
-
 RecordingSession::RecordingSession(std::unique_ptr<CaptureBackend> capture,
                                    std::unique_ptr<ShortcutContext> context,
                                    TargetValidator validator, QObject *parent)
@@ -142,7 +123,7 @@ bool RecordingSession::validDraft(const std::optional<Profile> &profile) const
     if (m_state != State::Draft || !validTarget() || !profile || m_draftCodes.isEmpty()) {
         return false;
     }
-    const auto *device = targetDevice(*profile);
+    const auto *device = profile->findDevice(m_target->deviceId);
     if (!device || m_target->layer < 1 || m_target->layer > 2 ||
         !validControlForDevice(*device, m_target->control)) {
         return false;
@@ -280,7 +261,8 @@ void RecordingSession::selectTarget(bool isLayerControl)
             QStringLiteral("Choose your recording device, then click Start recording."));
 }
 
-void RecordingSession::startRecording(const Profile &profile, const ControlId &control, int layer,
+void RecordingSession::startRecording(const Profile &profile, const DeviceId &deviceId,
+                                      const ControlId &control, int layer,
                                       const std::optional<QString> &initialActionLabel)
 {
     if (!m_windowActive) {
@@ -304,14 +286,14 @@ void RecordingSession::startRecording(const Profile &profile, const ControlId &c
         return;
     }
 
-    const auto *device = targetDevice(profile);
+    const auto *device = profile.findDevice(deviceId);
     if (!device || layer < 1 || layer > 2 || !validControlForDevice(*device, control)) {
         discard(State::Error, QStringLiteral("The recording target is not valid for this device."));
         return;
     }
 
     discard(State::Preparing, QStringLiteral("Preparing keyboard. Wait before pressing keys."));
-    m_target = Target{profile.id, profile.revision, control, layer};
+    m_target = Target{profile.id, profile.revision, deviceId, control, layer};
     m_targetProfile = profile;
     const QString existingLabel =
         device->layers.at(static_cast<std::size_t>(layer - 1)).value(control).label;
@@ -326,7 +308,7 @@ std::optional<Profile> RecordingSession::beginSave(const std::optional<Profile> 
         return std::nullopt;
     }
     auto updated = *profile;
-    auto *device = targetDevice(updated);
+    auto *device = updated.findDevice(m_target->deviceId);
     if (!device) {
         return std::nullopt;
     }
@@ -413,7 +395,7 @@ void RecordingSession::finishCapture(const QList<int> &codes)
     }
 
     const auto label = m_context->label(codes);
-    const auto *device = targetDevice(*m_targetProfile);
+    const auto *device = m_targetProfile->findDevice(m_target->deviceId);
     if (codes.isEmpty() || label.isEmpty() || !device || m_target->layer < 1 ||
         m_target->layer > 2 || !validControlForDevice(*device, m_target->control) ||
         !validateBinding({QString{}, codes})) {

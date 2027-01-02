@@ -113,8 +113,15 @@ Item {
 
                             objectName: "deviceCard-" + modelData.id
                             Layout.fillWidth: true
-                            implicitHeight: Math.max(106, cardCol.implicitHeight + 28)
-                            padding: 14
+                            topInset: 0
+                            bottomInset: 0
+                            leftInset: 0
+                            rightInset: 0
+                            leftPadding: 14
+                            rightPadding: 14
+                            topPadding: 14
+                            bottomPadding: 14
+                            implicitHeight: Math.max(106, cardCol.implicitHeight + topPadding + bottomPadding)
                             focusPolicy: Qt.StrongFocus
                             Accessible.name: String(modelData.name) + ", " + String(modelData.classLabel) + ", " + String(modelData.transportLabel) + ", " + String(modelData.accessLabel)
                             enabled: root.controller.connected && !root.controller.pending && !root.navigationLocked
@@ -122,8 +129,8 @@ Item {
 
                             background: Rectangle {
                                 color: deviceCard.down ? root.theme.selection : (deviceCard.hovered ? root.theme.surfaceHover : root.theme.surface)
-                                border.color: deviceCard.activeFocus ? root.theme.foreground : (deviceCard.modelData.supportedForProfiles ? root.theme.accent : root.theme.border)
-                                border.width: (deviceCard.activeFocus || deviceCard.modelData.supportedForProfiles) ? 2 : 1
+                                border.color: deviceCard.activeFocus ? root.theme.foreground : (deviceCard.modelData.isMapped ? root.theme.accent : root.theme.border)
+                                border.width: (deviceCard.activeFocus || deviceCard.modelData.isMapped) ? 2 : 1
                                 radius: root.theme.radius
                                 opacity: deviceCard.enabled ? 1.0 : 0.6
                             }
@@ -146,23 +153,14 @@ Item {
                                         elide: Text.ElideRight
                                     }
 
-                                    Rectangle {
-                                        implicitWidth: accessText.implicitWidth + 14
-                                        implicitHeight: accessText.implicitHeight + 6
-                                        radius: Math.min(4, root.theme.radius)
-                                        color: Qt.alpha(root.accessColor(String(deviceCard.modelData.access)), root.theme.light ? 0.16 : 0.18)
-                                        border.color: root.accessColor(String(deviceCard.modelData.access))
-                                        border.width: 1
-
-                                        Text {
-                                            id: accessText
-                                            anchors.centerIn: parent
-                                            textFormat: Text.PlainText
-                                            text: String(deviceCard.modelData.accessLabel)
-                                            color: root.accessColor(String(deviceCard.modelData.access))
-                                            font.pixelSize: Math.max(10, root.theme.textSize - 1)
-                                            font.bold: true
-                                        }
+                                    StatusBadge {
+                                        theme: root.theme
+                                        text: String(deviceCard.modelData.accessLabel)
+                                        toneColor: root.accessColor(String(deviceCard.modelData.access))
+                                        fillColor: Qt.alpha(root.accessColor(String(deviceCard.modelData.access)), root.theme.light ? 0.16 : 0.18)
+                                        fontSizeOffset: -1
+                                        minFontSize: 10
+                                        horizontalInset: 14
                                     }
                                 }
 
@@ -170,57 +168,36 @@ Item {
                                     Layout.fillWidth: true
                                     spacing: 6
 
-                                    Rectangle {
-                                        implicitWidth: classText.implicitWidth + 12
-                                        implicitHeight: classText.implicitHeight + 6
-                                        radius: Math.min(4, root.theme.radius)
-                                        color: root.theme.background
-                                        border.color: root.theme.border
-
-                                        Text {
-                                            id: classText
-                                            anchors.centerIn: parent
-                                            textFormat: Text.PlainText
-                                            text: String(deviceCard.modelData.classLabel)
-                                            color: root.theme.foreground
-                                            font.pixelSize: Math.max(10, root.theme.textSize - 1)
-                                        }
+                                    StatusBadge {
+                                        theme: root.theme
+                                        text: String(deviceCard.modelData.classLabel)
+                                        toneColor: root.theme.border
+                                        textColor: root.theme.foreground
+                                        fillColor: root.theme.background
+                                        boldText: false
+                                        fontSizeOffset: -1
+                                        minFontSize: 10
                                     }
 
-                                    Rectangle {
-                                        implicitWidth: transportText.implicitWidth + 12
-                                        implicitHeight: transportText.implicitHeight + 6
-                                        radius: Math.min(4, root.theme.radius)
-                                        color: root.theme.background
-                                        border.color: root.theme.border
-
-                                        Text {
-                                            id: transportText
-                                            anchors.centerIn: parent
-                                            textFormat: Text.PlainText
-                                            text: String(deviceCard.modelData.transportLabel)
-                                            color: root.theme.muted
-                                            font.pixelSize: Math.max(10, root.theme.textSize - 1)
-                                        }
+                                    StatusBadge {
+                                        theme: root.theme
+                                        text: String(deviceCard.modelData.transportLabel)
+                                        toneColor: root.theme.border
+                                        textColor: root.theme.muted
+                                        fillColor: root.theme.background
+                                        boldText: false
+                                        fontSizeOffset: -1
+                                        minFontSize: 10
                                     }
 
-                                    Rectangle {
-                                        visible: Boolean(deviceCard.modelData.supportedForProfiles)
-                                        implicitWidth: mappedText.implicitWidth + 12
-                                        implicitHeight: mappedText.implicitHeight + 6
-                                        radius: Math.min(4, root.theme.radius)
-                                        color: Qt.alpha(root.theme.accent, root.theme.light ? 0.16 : 0.18)
-                                        border.color: root.theme.accent
-
-                                        Text {
-                                            id: mappedText
-                                            anchors.centerIn: parent
-                                            textFormat: Text.PlainText
-                                            text: qsTr("Mapped")
-                                            color: root.theme.accent
-                                            font.pixelSize: Math.max(10, root.theme.textSize - 1)
-                                            font.bold: true
-                                        }
+                                    StatusBadge {
+                                        visible: Boolean(deviceCard.modelData.isMapped)
+                                        theme: root.theme
+                                        text: qsTr("Mapped")
+                                        toneColor: root.theme.accent
+                                        fillColor: Qt.alpha(root.theme.accent, root.theme.light ? 0.16 : 0.18)
+                                        fontSizeOffset: -1
+                                        minFontSize: 10
                                     }
 
                                     Item {
@@ -235,7 +212,7 @@ Item {
                                     Text {
                                         Layout.fillWidth: true
                                         textFormat: Text.PlainText
-                                        text: Boolean(deviceCard.modelData.supportedForProfiles) ? qsTr("%1 interfaces · %2 profiles").arg(deviceCard.modelData.interfaceCount).arg(deviceCard.modelData.profileCount) : qsTr("%1 interfaces").arg(deviceCard.modelData.interfaceCount)
+                                        text: qsTr("%1 interfaces · %2 profiles").arg(deviceCard.modelData.interfaceCount).arg(deviceCard.modelData.profileCount)
                                         color: root.theme.muted
                                         font.pixelSize: Math.max(10, root.theme.textSize - 1)
                                         elide: Text.ElideRight

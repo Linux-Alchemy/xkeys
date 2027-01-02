@@ -164,9 +164,15 @@ set_tests_properties(capture_backend hyprland_context PROPERTIES
 set(demo_qml_files
     qml/Main.qml
     qml/TitleScreen.qml
+    qml/ThemedButton.qml
+    qml/ThemedDialog.qml
+    qml/StatusBadge.qml
     qml/DevicesView.qml
     qml/DeviceProfilesView.qml
     qml/ProfilesView.qml
+    qml/NewProfileDialog.qml
+    qml/ManageDevicesDialog.qml
+    qml/GenericControlList.qml
     qml/Keypad.qml
     qml/TestPopup.qml
     qml/BindingEditor.qml)
@@ -251,13 +257,19 @@ target_link_libraries(xkeys_navigation_test PRIVATE xkeys_ui xkeys_uiplugin xkey
 add_test(NAME navigation COMMAND xkeys_navigation_test)
 set_tests_properties(navigation PROPERTIES LABELS navigation)
 
+qt_add_executable(xkeys_multi_device_ui_test tests/ui/multi_device_ui_test.cpp)
+target_include_directories(xkeys_multi_device_ui_test PRIVATE "${PROJECT_SOURCE_DIR}")
+target_link_libraries(xkeys_multi_device_ui_test PRIVATE xkeys_ui xkeys_uiplugin xkeys_session Qt6::Test)
+add_test(NAME multi_device_ui COMMAND xkeys_multi_device_ui_test)
+set_tests_properties(multi_device_ui PROPERTIES LABELS multi-device)
+
 qt_add_executable(xkeys_recovery_test tests/integration/recovery_test.cpp)
 target_include_directories(xkeys_recovery_test PRIVATE "${PROJECT_SOURCE_DIR}")
 target_link_libraries(xkeys_recovery_test PRIVATE xkeys_ui xkeys_uiplugin xkeys_session Qt6::Test)
 add_test(NAME recovery COMMAND xkeys_recovery_test)
 set_tests_properties(recovery PROPERTIES LABELS recovery)
 
-set_tests_properties(ui_demo ui_recording ui_test_mode ui_profiles ui_binding_editor layout navigation recovery PROPERTIES TIMEOUT 30
+set_tests_properties(ui_demo ui_recording ui_test_mode ui_profiles ui_binding_editor layout navigation multi_device_ui recovery PROPERTIES TIMEOUT 30
     ENVIRONMENT
         "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORMTHEME=;QT_QUICK_BACKEND=software;QT_FORCE_STDERR_LOGGING=1"
     ENVIRONMENT_MODIFICATION

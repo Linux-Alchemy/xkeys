@@ -193,11 +193,10 @@ Resolution Remapper::consume(const ControlEvent &event)
         impulse = specControl->kind == ControlKind::Impulse;
         resolvedBinding = binding.value();
     } else {
-        if (!isValidGenericControlId(event.control)) {
+        if (!parseGenericControlId(event.control, &impulse)) {
             result.error = QStringLiteral("Unknown control.");
             return result;
         }
-        impulse = isImpulseGenericControlId(event.control);
         if (binding != layer.cend()) {
             resolvedBinding = binding.value();
         }

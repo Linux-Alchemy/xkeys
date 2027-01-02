@@ -5,15 +5,25 @@
 
 #include <QCryptographicHash>
 #include <QDataStream>
+#include <QFile>
 #include <QIODevice>
 #include <QMap>
 #include <QSocketNotifier>
 #include <QTimer>
 
 #include <algorithm>
+#include <array>
+#include <cerrno>
+#include <climits>
+#include <cstdlib>
+#include <dirent.h>
+#include <fcntl.h>
 #include <libudev.h>
 #include <linux/input-event-codes.h>
 #include <linux/input.h>
+#include <optional>
+#include <sys/sysmacros.h>
+#include <unistd.h>
 
 namespace xkeys::pad
 {
@@ -428,14 +438,106 @@ AccessState computeAccessState(const QList<RawInputNode> &nodes)
     return AccessState::PartialAccess;
 }
 
-std::optional<QSet<int>> parseOptionalCapabilitySet(udev_device *input, const char *attr,
-                                                    int maxBits)
+constexpr int maxSysfsReadBytes = 4096;
+
+struct DirGuard {
+    DIR *dir = nullptr;
+    explicit DirGuard(DIR *handle) : dir(handle) {}
+    ~DirGuard()
+    {
+        if (dir) {
+            ::closedir(dir);
+        }
+    }
+    DirGuard(const DirGuard &) = delete;
+    DirGuard &operator=(const DirGuard &) = delete;
+};
+
+std::optional<QString> readSysfsText(const QString &path)
 {
-    const char *raw = udev_device_get_sysattr_value(input, attr);
-    if (!raw || raw[0] == '\0') {
+    const QByteArray encoded = QFile::encodeName(path);
+    const int fd = ::open(encoded.constData(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return std::nullopt;
+    }
+    std::array<char, maxSysfsReadBytes> buffer{};
+    qsizetype total = 0;
+    while (total < static_cast<qsizetype>(buffer.size())) {
+        const ssize_t n =
+            ::read(fd, buffer.data() + total, static_cast<std::size_t>(buffer.size() - total));
+        if (n == 0) {
+            break;
+        }
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            ::close(fd);
+            return std::nullopt;
+        }
+        total += static_cast<qsizetype>(n);
+    }
+    ::close(fd);
+    return QString::fromUtf8(buffer.data(), total).trimmed();
+}
+
+int readSysfsHex(const QString &path)
+{
+    const auto text = readSysfsText(path);
+    if (!text || text->isEmpty()) {
+        return -1;
+    }
+    bool valid = false;
+    const int value = text->toInt(&valid, 16);
+    return valid ? value : -1;
+}
+
+std::optional<quint64> parseSysfsDevNum(const QString &devText)
+{
+    const qsizetype colon = devText.indexOf(u':');
+    if (colon <= 0 || colon + 1 >= devText.size()) {
+        return std::nullopt;
+    }
+    bool okMajor = false;
+    bool okMinor = false;
+    const unsigned int maj = QStringView(devText).left(colon).toUInt(&okMajor, 10);
+    const unsigned int min = QStringView(devText).sliced(colon + 1).toUInt(&okMinor, 10);
+    if (!okMajor || !okMinor) {
+        return std::nullopt;
+    }
+    return static_cast<quint64>(makedev(maj, min));
+}
+
+std::optional<QSet<int>> readOptionalSysfsCap(const QString &path, int maxBits)
+{
+    const auto text = readSysfsText(path);
+    if (!text || text->isEmpty()) {
         return QSet<int>{};
     }
-    return parseCapabilitySet(utf8Text(raw), maxBits);
+    return parseCapabilitySet(*text, maxBits);
+}
+
+bool ueventHasDevType(const QString &dirPath, QLatin1StringView devType)
+{
+    const auto text = readSysfsText(dirPath + QStringLiteral("/uevent"));
+    if (!text) {
+        return false;
+    }
+    const QString target = QStringLiteral("DEVTYPE=") + devType;
+    qsizetype start = 0;
+    while (start < text->size()) {
+        const qsizetype nl = text->indexOf(u'\n', start);
+        const QStringView line = nl < 0 ? QStringView(*text).sliced(start)
+                                        : QStringView(*text).sliced(start, nl - start);
+        if (line == target) {
+            return true;
+        }
+        if (nl < 0) {
+            break;
+        }
+        start = nl + 1;
+    }
+    return false;
 }
 
 class UdevDeviceDiscovery final : public DeviceDiscovery
@@ -445,7 +547,10 @@ class UdevDeviceDiscovery final : public DeviceDiscovery
     {
         m_debounce.setSingleShot(true);
         m_debounce.setInterval(topologyDebounceMs);
-        connect(&m_debounce, &QTimer::timeout, this, &DeviceDiscovery::devicesChanged);
+        connect(&m_debounce, &QTimer::timeout, this, [this] {
+            m_cache.reset();
+            emit devicesChanged();
+        });
         startMonitor();
     }
 
@@ -464,45 +569,83 @@ class UdevDeviceDiscovery final : public DeviceDiscovery
     Result<QList<DiscoveredDevice>> list() const override
     {
         using Devices = Result<QList<DiscoveredDevice>>;
+        if (m_notifier && m_cache.has_value()) {
+            return Devices::success(*m_cache);
+        }
+
+        const DirGuard classDir(::opendir("/sys/class/input"));
+        if (!classDir.dir) {
+            return Devices::failure(ErrorCode::Io,
+                                    QStringLiteral("Cannot enumerate Linux input metadata."));
+        }
+
         QList<RawInputNode> nodes;
-        const auto scan = enumerateInputNodes([&nodes](udev_device *node) {
-            const QString syspath = utf8Text(udev_device_get_syspath(node));
-            const QString devnode = utf8Text(udev_device_get_devnode(node));
-            const quint64 devnum = static_cast<quint64>(udev_device_get_devnum(node));
-            const auto charInfo = inspectCharDevice(devnode, devnum);
+        qsizetype count = 0;
+        while (const dirent *entry = ::readdir(classDir.dir)) {
+            const QString name = QString::fromUtf8(entry->d_name);
+            if (!isEventName(name)) {
+                continue;
+            }
+            if (++count > maxInputNodes) {
+                return Devices::failure(ErrorCode::Invalid,
+                                        QStringLiteral("Too many input nodes to verify safely."));
+            }
+
+            const QByteArray linkPath =
+                QFile::encodeName(QStringLiteral("/sys/class/input/") + name);
+            std::array<char, PATH_MAX> resolved{};
+            if (!::realpath(linkPath.constData(), resolved.data())) {
+                continue;
+            }
+            const QString syspath = QString::fromUtf8(resolved.data());
+            const auto devText = readSysfsText(syspath + QStringLiteral("/dev"));
+            if (!devText) {
+                continue;
+            }
+            const auto devnum = parseSysfsDevNum(*devText);
+            if (!devnum) {
+                continue;
+            }
+
+            const QString devnode = QStringLiteral("/dev/input/") + name;
+            const auto charInfo = inspectCharDevice(devnode, *devnum);
             if (!charInfo.valid) {
-                return;
+                continue;
             }
 
-            auto *input = udev_device_get_parent_with_subsystem_devtype(node, "input", nullptr);
-            if (!input) {
-                return;
+            const qsizetype lastSlash = syspath.lastIndexOf(u'/');
+            if (lastSlash <= 0) {
+                continue;
             }
-
-            const int bus = hexSysattr(input, "id/bustype");
-            const int vendor = hexSysattr(input, "id/vendor");
-            const int product = hexSysattr(input, "id/product");
+            const QString inputDir = syspath.left(lastSlash);
+            const int bus = readSysfsHex(inputDir + QStringLiteral("/id/bustype"));
+            const int vendor = readSysfsHex(inputDir + QStringLiteral("/id/vendor"));
+            const int product = readSysfsHex(inputDir + QStringLiteral("/id/product"));
             if (bus < 0 || bus > 0xffff || vendor < 0 || vendor > 0xffff || product < 0 ||
                 product > 0xffff) {
-                return;
+                continue;
             }
 
-            const auto evBits = parseOptionalCapabilitySet(input, "capabilities/ev", EV_CNT);
-            const auto keyBits = parseOptionalCapabilitySet(input, "capabilities/key", KEY_CNT);
-            const auto relBits = parseOptionalCapabilitySet(input, "capabilities/rel", REL_CNT);
-            const auto absBits = parseOptionalCapabilitySet(input, "capabilities/abs", ABS_CNT);
+            const auto evBits =
+                readOptionalSysfsCap(inputDir + QStringLiteral("/capabilities/ev"), EV_CNT);
+            const auto keyBits =
+                readOptionalSysfsCap(inputDir + QStringLiteral("/capabilities/key"), KEY_CNT);
+            const auto relBits =
+                readOptionalSysfsCap(inputDir + QStringLiteral("/capabilities/rel"), REL_CNT);
+            const auto absBits =
+                readOptionalSysfsCap(inputDir + QStringLiteral("/capabilities/abs"), ABS_CNT);
             if (!evBits || !keyBits || !relBits || !absBits) {
-                return;
+                continue;
             }
 
             RawInputNode item;
             item.eventPath = devnode;
-            item.name = utf8Text(udev_device_get_sysattr_value(input, "name")).trimmed();
+            item.name = readSysfsText(inputDir + QStringLiteral("/name")).value_or(QString{});
             item.busType = static_cast<quint16>(bus);
             item.vendor = static_cast<quint16>(vendor);
             item.product = static_cast<quint16>(product);
-            item.phys = utf8Text(udev_device_get_sysattr_value(input, "phys")).trimmed();
-            item.uniq = utf8Text(udev_device_get_sysattr_value(input, "uniq")).trimmed();
+            item.phys = readSysfsText(inputDir + QStringLiteral("/phys")).value_or(QString{});
+            item.uniq = readSysfsText(inputDir + QStringLiteral("/uniq")).value_or(QString{});
             item.syspath = syspath;
             item.evBits = *evBits;
             item.keyBits = *keyBits;
@@ -512,23 +655,41 @@ class UdevDeviceDiscovery final : public DeviceDiscovery
             item.isVirtual = syspath.startsWith(QStringLiteral("/sys/devices/virtual/")) &&
                              item.busType != BUS_BLUETOOTH;
 
-            if (auto *usb =
-                    udev_device_get_parent_with_subsystem_devtype(node, "usb", "usb_device")) {
-                item.usbParent = utf8Text(udev_device_get_syspath(usb));
-            }
-            if (auto *iface =
-                    udev_device_get_parent_with_subsystem_devtype(node, "usb", "usb_interface")) {
-                item.interfaceNumber = hexSysattr(iface, "bInterfaceNumber");
-                item.interfaceClass = hexSysattr(iface, "bInterfaceClass");
-                item.interfaceSubclass = hexSysattr(iface, "bInterfaceSubClass");
-                item.interfaceProtocol = hexSysattr(iface, "bInterfaceProtocol");
+            if (!syspath.startsWith(QStringLiteral("/sys/devices/virtual/"))) {
+                QString cur = inputDir;
+                bool foundInterface = false;
+                bool foundUsbDevice = false;
+                for (int depth = 0; depth < 8 && !foundUsbDevice; ++depth) {
+                    const qsizetype slash = cur.lastIndexOf(u'/');
+                    if (slash <= 12) { // Stop at "/sys/devices"
+                        break;
+                    }
+                    cur = cur.left(slash);
+                    if (!foundInterface &&
+                        ueventHasDevType(cur, QLatin1StringView("usb_interface"))) {
+                        foundInterface = true;
+                        item.interfaceNumber =
+                            readSysfsHex(cur + QStringLiteral("/bInterfaceNumber"));
+                        item.interfaceClass =
+                            readSysfsHex(cur + QStringLiteral("/bInterfaceClass"));
+                        item.interfaceSubclass =
+                            readSysfsHex(cur + QStringLiteral("/bInterfaceSubClass"));
+                        item.interfaceProtocol =
+                            readSysfsHex(cur + QStringLiteral("/bInterfaceProtocol"));
+                    } else if (ueventHasDevType(cur, QLatin1StringView("usb_device"))) {
+                        foundUsbDevice = true;
+                        item.usbParent = cur;
+                    }
+                }
             }
             nodes.append(std::move(item));
-        });
-        if (!scan) {
-            return Devices::failure(scan.error().code, scan.error().message);
         }
-        return Devices::success(classifyAndGroupDevices(nodes));
+
+        auto grouped = classifyAndGroupDevices(nodes);
+        if (m_notifier) {
+            m_cache = grouped;
+        }
+        return Devices::success(std::move(grouped));
     }
 
   private:
@@ -548,6 +709,7 @@ class UdevDeviceDiscovery final : public DeviceDiscovery
     void onMonitorReadable()
     {
         if (drainUdevMonitor(m_monitor.monitor.get(), udevDrainLimit)) {
+            m_cache.reset();
             m_debounce.start();
         }
     }
@@ -555,6 +717,7 @@ class UdevDeviceDiscovery final : public DeviceDiscovery
     UdevMonitorHandle m_monitor;
     QSocketNotifier *m_notifier = nullptr;
     QTimer m_debounce;
+    mutable std::optional<QList<DiscoveredDevice>> m_cache;
 };
 
 } // namespace

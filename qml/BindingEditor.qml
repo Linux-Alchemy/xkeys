@@ -41,30 +41,14 @@ Rectangle {
         return qsTr("Saved: %1").arg(root.controller.bindingLabel);
     }
 
-    component EditorButton: Button {
-        id: editorButton
-
+    component EditorButton: ThemedButton {
+        theme: root.theme
+        idleColor: root.theme.background
+        minWidth: 88
+        compactFont: true
+        emphasizeHighlighted: true
         leftPadding: 8
         rightPadding: 8
-        contentItem: Label {
-            textFormat: Text.PlainText
-            text: editorButton.text
-            font.pixelSize: Math.min(13, Math.max(11, root.theme.textSize))
-            font.weight: editorButton.highlighted ? Font.DemiBold : Font.Normal
-            color: editorButton.highlighted ? root.theme.accentForeground : (!editorButton.enabled ? root.theme.muted : root.theme.foreground)
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            elide: Text.ElideRight
-        }
-        background: Rectangle {
-            implicitWidth: 88
-            implicitHeight: 36
-            color: editorButton.highlighted ? root.theme.accent : (editorButton.down ? root.theme.selection : (editorButton.hovered ? root.theme.surfaceHover : root.theme.background))
-            border.color: editorButton.activeFocus ? root.theme.foreground : (editorButton.highlighted ? root.theme.accent : root.theme.border)
-            border.width: (editorButton.highlighted || editorButton.activeFocus) ? 2 : 1
-            radius: Math.min(4, root.theme.radius)
-            opacity: (editorButton.enabled || editorButton.highlighted) ? 1.0 : 0.45
-        }
     }
 
     ColumnLayout {
@@ -75,7 +59,7 @@ Rectangle {
             textFormat: Text.PlainText
             objectName: "recordingTarget"
             Layout.fillWidth: true
-            text: root.targetName.length > 0 ? qsTr("%1 · Layer %2").arg(root.targetName).arg(root.controller.editLayer) : (root.controller.liveMode ? qsTr("Click or press a pad button · Layer %1").arg(root.controller.editLayer) : qsTr("Select a button · Layer %1").arg(root.controller.editLayer))
+            text: root.targetName.length > 0 ? qsTr("%1 · Layer %2").arg(root.targetName).arg(root.controller.editLayer) : (root.controller.selectedDeviceIsGeneric ? qsTr("Select or add a control · Layer %1").arg(root.controller.editLayer) : (root.controller.liveMode ? qsTr("Click or press a pad button · Layer %1").arg(root.controller.editLayer) : qsTr("Select a button · Layer %1").arg(root.controller.editLayer)))
             color: root.theme.foreground
             font.pixelSize: Math.max(16, root.theme.textSize + 7)
             font.bold: true

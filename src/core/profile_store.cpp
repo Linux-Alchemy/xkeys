@@ -113,8 +113,26 @@ Result<Binding> parseBindingJson(const QJsonValue &entryValue, std::size_t layer
     Binding binding;
     binding.label = label.toString();
     const QJsonArray keyArray = keys.toArray();
+    binding.chord.reserve(keyArray.size());
     for (const auto code : keyArray) {
-        binding.chord.append(code.toInt(-1));
+        if (!code.isDouble()) {
+            return Result<Binding>::failure(
+                ErrorCode::Invalid, QStringLiteral("Invalid key code in layer %1, control %2.")
+                                        .arg(layerIndex + 1)
+                                        .arg(controlId));
+        }
+        const int value = code.toInt(-1);
+        if (static_cast<double>(value) != code.toDouble()) {
+            return Result<Binding>::failure(
+                ErrorCode::Invalid, QStringLiteral("Invalid key code in layer %1, control %2.")
+                                        .arg(layerIndex + 1)
+                                        .arg(controlId));
+        }
+        binding.chord.append(value);
+    }
+    const auto valid = validateBinding(binding);
+    if (!valid) {
+        return Result<Binding>::failure(valid.error().code, valid.error().message);
     }
     return Result<Binding>::success(std::move(binding));
 }
@@ -654,14 +672,16 @@ Result<void> validateProfile(const Profile &profile)
                                     .arg(maxProfileDevices));
     }
 
-    QSet<DeviceId> seenDevices;
-    for (const auto &entry : profile.devices) {
-        if (seenDevices.contains(entry.deviceId)) {
-            return Result<void>::failure(
-                ErrorCode::Invalid,
-                QStringLiteral("Duplicate device %1 in profile.").arg(entry.deviceId));
+    for (qsizetype i = 0; i < profile.devices.size(); ++i) {
+        const auto &entry = profile.devices.at(i);
+        for (qsizetype j = 0; j < i; ++j) {
+            const auto &other = profile.devices.at(j);
+            if (sameProfileDevice(other.deviceId, other.specId, entry.deviceId, entry.specId)) {
+                return Result<void>::failure(
+                    ErrorCode::Invalid,
+                    QStringLiteral("Duplicate device %1 in profile.").arg(entry.deviceId));
+            }
         }
-        seenDevices.insert(entry.deviceId);
         const auto validEntry = validateDeviceEntry(entry);
         if (!validEntry) {
             return validEntry;
@@ -725,12 +745,16 @@ Result<Profile> profileFromJson(const QJsonObject &object)
         profile.id = id.toString();
         profile.name = name.toString();
         profile.revision = revision.toInteger(-1);
-        profile.devices.append(std::move(entry));
-
-        const auto validation = validateProfile(profile);
-        if (!validation) {
-            return Result<Profile>::failure(validation.error().code, validation.error().message);
+        const auto identity = validateProfileIdentity(profile.id, profile.name, profile.revision);
+        if (!identity) {
+            return Result<Profile>::failure(identity.error().code, identity.error().message);
         }
+        const auto descriptor = validateDeviceDescriptor(entry.deviceId, entry.specId,
+                                                         entry.displayName, entry.thumbLayer);
+        if (!descriptor) {
+            return Result<Profile>::failure(descriptor.error().code, descriptor.error().message);
+        }
+        profile.devices.append(std::move(entry));
         return Result<Profile>::success(std::move(profile));
     }
 
@@ -760,6 +784,10 @@ Result<Profile> profileFromJson(const QJsonObject &object)
     profile.id = id.toString();
     profile.name = name.toString();
     profile.revision = revision.toInteger(-1);
+    const auto identity = validateProfileIdentity(profile.id, profile.name, profile.revision);
+    if (!identity) {
+        return Result<Profile>::failure(identity.error().code, identity.error().message);
+    }
     profile.devices.reserve(devicesArray.size());
 
     for (const auto deviceValue : devicesArray) {
@@ -783,6 +811,13 @@ Result<Profile> profileFromJson(const QJsonObject &object)
         const DeviceId specId = specIdVal.toString();
         const QString displayName = displayNameVal.toString();
         const bool thumbLayer = thumbLayerVal.toBool();
+        for (const auto &existing : profile.devices) {
+            if (sameProfileDevice(existing.deviceId, existing.specId, deviceId, specId)) {
+                return Result<Profile>::failure(
+                    ErrorCode::Invalid,
+                    QStringLiteral("Duplicate device %1 in profile.").arg(deviceId));
+            }
+        }
         const auto descriptor = validateDeviceDescriptor(deviceId, specId, displayName, thumbLayer);
         if (!descriptor) {
             return Result<Profile>::failure(descriptor.error().code, descriptor.error().message);
@@ -804,10 +839,6 @@ Result<Profile> profileFromJson(const QJsonObject &object)
         profile.devices.append(std::move(entry));
     }
 
-    const auto validation = validateProfile(profile);
-    if (!validation) {
-        return Result<Profile>::failure(validation.error().code, validation.error().message);
-    }
     return Result<Profile>::success(std::move(profile));
 }
 
@@ -821,45 +852,44 @@ QString ProfileStore::profilePath(const ProfileId &id) const
     return QDir(m_root).filePath(id + QStringLiteral(".json"));
 }
 
-Result<Profile> ProfileStore::load(const ProfileId &id) const
+namespace
 {
-    if (!validId(id)) {
-        return Result<Profile>::failure(ErrorCode::Invalid,
-                                        QStringLiteral("Profile ID must be a lowercase UUID."));
-    }
-    const auto root = inspectRoot(m_root);
-    if (!root) {
-        return Result<Profile>::failure(root.error().code, root.error().message);
-    }
 
-    const QString path = profilePath(id);
-    const QString fileName = QFileInfo(path).fileName();
+struct ProfileHeader {
+    ProfileId id;
+    QString name;
+    Revision revision = 0;
+};
+
+Result<QJsonObject> readPrivateJsonObject(const QString &path, const ProfileId &id,
+                                          const QString &fileName)
+{
     const QByteArray encoded = QFile::encodeName(path);
     const FdGuard fd(::open(encoded.constData(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
     if (!fd.valid()) {
         const int openErr = errno;
         if (openErr == ENOENT) {
-            return Result<Profile>::failure(ErrorCode::NotFound,
-                                            QStringLiteral("Profile %1 was not found.").arg(id));
+            return Result<QJsonObject>::failure(
+                ErrorCode::NotFound, QStringLiteral("Profile %1 was not found.").arg(id));
         }
         if (openErr == ELOOP) {
-            return Result<Profile>::failure(
+            return Result<QJsonObject>::failure(
                 ErrorCode::Invalid,
                 QStringLiteral("Profile file %1 must be a regular file.").arg(fileName));
         }
-        return Result<Profile>::failure(
+        return Result<QJsonObject>::failure(
             ErrorCode::Io, QStringLiteral("Cannot open profile %1. %2")
                                .arg(fileName, QString::fromLocal8Bit(std::strerror(openErr))));
     }
 
     struct stat metadata{};
     if (::fstat(fd.get(), &metadata) != 0 || !S_ISREG(metadata.st_mode)) {
-        return Result<Profile>::failure(
+        return Result<QJsonObject>::failure(
             ErrorCode::Invalid,
             QStringLiteral("Profile file %1 must be a regular file.").arg(fileName));
     }
     if (metadata.st_uid != geteuid() || hasUnsafeWriteBits(metadata)) {
-        return Result<Profile>::failure(
+        return Result<QJsonObject>::failure(
             ErrorCode::Invalid,
             QStringLiteral("Profile file %1 must be owned by this user and not shared-writable.")
                 .arg(fileName));
@@ -879,31 +909,40 @@ Result<Profile> ProfileStore::load(const ProfileId &id) const
             if (errno == EINTR) {
                 continue;
             }
-            return Result<Profile>::failure(
+            return Result<QJsonObject>::failure(
                 ErrorCode::Io, QStringLiteral("Cannot read profile %1. %2")
                                    .arg(fileName, QString::fromLocal8Bit(std::strerror(errno))));
         }
         bytes.append(buffer, static_cast<qsizetype>(chunk));
     }
     if (bytes.size() > maxProfileBytes) {
-        return Result<Profile>::failure(
+        return Result<QJsonObject>::failure(
             ErrorCode::Invalid, QStringLiteral("Profile file %1 exceeds 256 KiB.").arg(fileName));
     }
 
     QJsonParseError error{};
     const QJsonDocument document = QJsonDocument::fromJson(bytes, &error);
     if (error.error != QJsonParseError::NoError) {
-        return Result<Profile>::failure(ErrorCode::Invalid,
-                                        QStringLiteral("Invalid JSON in profile file %1. %2")
-                                            .arg(fileName, error.errorString()));
+        return Result<QJsonObject>::failure(ErrorCode::Invalid,
+                                            QStringLiteral("Invalid JSON in profile file %1. %2")
+                                                .arg(fileName, error.errorString()));
     }
     if (!document.isObject()) {
-        return Result<Profile>::failure(
+        return Result<QJsonObject>::failure(
             ErrorCode::Invalid,
             QStringLiteral("Profile file %1 must contain a JSON object.").arg(fileName));
     }
+    return Result<QJsonObject>::success(document.object());
+}
 
-    auto profile = profileFromJson(document.object());
+Result<Profile> loadProfileFile(const QString &path, const ProfileId &id)
+{
+    const QString fileName = QFileInfo(path).fileName();
+    auto json = readPrivateJsonObject(path, id, fileName);
+    if (!json) {
+        return Result<Profile>::failure(json.error().code, json.error().message);
+    }
+    auto profile = profileFromJson(json.value());
     if (!profile) {
         return Result<Profile>::failure(
             profile.error().code,
@@ -916,6 +955,59 @@ Result<Profile> ProfileStore::load(const ProfileId &id) const
                 .arg(fileName));
     }
     return profile;
+}
+
+Result<ProfileHeader> loadProfileHeader(const QString &path, const ProfileId &id)
+{
+    const QString fileName = QFileInfo(path).fileName();
+    auto json = readPrivateJsonObject(path, id, fileName);
+    if (!json) {
+        return Result<ProfileHeader>::failure(json.error().code, json.error().message);
+    }
+    const QJsonObject &object = json.value();
+    const auto versionValue = object.value(QStringLiteral("version"));
+    if (versionValue != legacyProfileVersion && versionValue != profileVersion) {
+        return Result<ProfileHeader>::failure(
+            ErrorCode::Invalid,
+            QStringLiteral("Profile file %1. Unsupported profile schema version.").arg(fileName));
+    }
+    const auto idVal = object.value(QStringLiteral("id"));
+    const auto nameVal = object.value(QStringLiteral("name"));
+    const auto revVal = object.value(QStringLiteral("revision"));
+    if (!idVal.isString() || !nameVal.isString() || !revVal.isDouble()) {
+        return Result<ProfileHeader>::failure(
+            ErrorCode::Invalid,
+            QStringLiteral("Profile file %1. Invalid profile fields.").arg(fileName));
+    }
+    ProfileHeader header{idVal.toString(), nameVal.toString(), revVal.toInteger(-1)};
+    const auto identity = validateProfileIdentity(header.id, header.name, header.revision);
+    if (!identity) {
+        return Result<ProfileHeader>::failure(
+            identity.error().code,
+            QStringLiteral("Profile file %1. %2").arg(fileName, identity.error().message));
+    }
+    if (header.id != id || header.revision == 0) {
+        return Result<ProfileHeader>::failure(
+            ErrorCode::Invalid,
+            QStringLiteral("Profile file %1 must match its ID and have a saved revision.")
+                .arg(fileName));
+    }
+    return Result<ProfileHeader>::success(std::move(header));
+}
+
+} // namespace
+
+Result<Profile> ProfileStore::load(const ProfileId &id) const
+{
+    if (!validId(id)) {
+        return Result<Profile>::failure(ErrorCode::Invalid,
+                                        QStringLiteral("Profile ID must be a lowercase UUID."));
+    }
+    const auto root = inspectRoot(m_root);
+    if (!root) {
+        return Result<Profile>::failure(root.error().code, root.error().message);
+    }
+    return loadProfileFile(profilePath(id), id);
 }
 
 Result<QList<Profile>> ProfileStore::list() const
@@ -947,7 +1039,7 @@ Result<QList<Profile>> ProfileStore::list() const
                     .arg(filename));
         }
 
-        auto profile = load(id);
+        auto profile = loadProfileFile(profilePath(id), id);
         if (!profile) {
             return Profiles::failure(profile.error().code, profile.error().message);
         }
@@ -989,23 +1081,43 @@ Result<Revision> ProfileStore::save(const Profile &profile, Revision expected)
         return Result<Revision>::failure(locked.error().code, locked.error().message);
     }
 
-    const auto profiles = list();
-    if (!profiles) {
-        return Result<Revision>::failure(profiles.error().code, profiles.error().message);
+    QList<ProfileHeader> headers;
+    using Flag = QDirListing::IteratorFlag;
+    for (const auto &entry :
+         QDirListing(m_root, {QStringLiteral("*.json")},
+                     Flag::CaseSensitive | Flag::IncludeHidden | Flag::IncludeBrokenSymlinks)) {
+        if (headers.size() == maxProfiles) {
+            return Result<Revision>::failure(
+                ErrorCode::Invalid, QStringLiteral("The profile directory exceeds 128 profiles."));
+        }
+        const auto filename = entry.fileName();
+        const auto id = filename.chopped(5);
+        if (!validId(id)) {
+            return Result<Revision>::failure(
+                ErrorCode::Invalid,
+                QStringLiteral("Profile file %1 must use a lowercase UUID filename.")
+                    .arg(filename));
+        }
+        auto header = loadProfileHeader(profilePath(id), id);
+        if (!header) {
+            return Result<Revision>::failure(header.error().code, header.error().message);
+        }
+        headers.append(std::move(header.value()));
     }
-    const auto current = std::ranges::find(profiles.value(), profile.id, &Profile::id);
-    if ((current == profiles.value().cend() && expected != 0) ||
-        (current != profiles.value().cend() && current->revision != expected)) {
+
+    const auto current = std::ranges::find(headers, profile.id, &ProfileHeader::id);
+    if ((current == headers.cend() && expected != 0) ||
+        (current != headers.cend() && current->revision != expected)) {
         return Result<Revision>::failure(
             ErrorCode::Conflict,
             QStringLiteral("The saved profile changed. Reload it and try again."));
     }
-    if (expected == 0 && profiles.value().size() == maxProfiles) {
+    if (expected == 0 && headers.size() == maxProfiles) {
         return Result<Revision>::failure(
             ErrorCode::Conflict,
             QStringLiteral("The profile directory already contains 128 profiles."));
     }
-    for (const auto &other : profiles.value()) {
+    for (const auto &other : headers) {
         if (other.id != profile.id && other.name.compare(profile.name, Qt::CaseInsensitive) == 0) {
             return Result<Revision>::failure(
                 ErrorCode::Conflict, QStringLiteral("A profile with that name already exists."));

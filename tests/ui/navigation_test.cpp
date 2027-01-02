@@ -523,14 +523,25 @@ class UiNavigationTest final : public QObject
         discovery->update(makeSampleDevices());
         QTRY_COMPARE_WITH_TIMEOUT(controller.discoveredDevices().size(), 5, 5000);
 
-        // Drill into Razer Basilisk V2 (non-Tartarus) -> honest V2.2 placeholder, zero profiles.
-        controller.openDevice(QStringLiteral("dev:0003:1532:0085:ba111a401087"));
+        // Drill into Razer Basilisk V2 (non-Tartarus) -> honest V2.2 notice, zero profiles yet,
+        // and New profile IS enabled and opens NewProfileDialog pre-checked for Basilisk.
+        const QString basiliskId = QStringLiteral("dev:0003:1532:0085:ba111a401087");
+        controller.openDevice(basiliskId);
         QCOMPARE(controller.currentView(), QStringLiteral("deviceProfiles"));
         QVERIFY(controller.inspectedDeviceProfiles().isEmpty());
         auto *unsupported = findItem(window, QStringLiteral("deviceUnsupportedNotice"));
         QVERIFY(unsupported != nullptr && unsupported->isVisible());
         auto *devNewBtn = findItem(window, QStringLiteral("deviceNewProfileButton"));
-        QVERIFY(devNewBtn != nullptr && !devNewBtn->isEnabled());
+        QVERIFY(devNewBtn != nullptr && devNewBtn->isEnabled());
+        clickItem(window, devNewBtn);
+        auto *newDialog = window->findChild<QObject *>(QStringLiteral("newProfileDialog"));
+        QVERIFY(newDialog != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(newDialog->property("visible").toBool(), 2000);
+        auto *basiliskCheck =
+            findItem(window, QStringLiteral("newProfileDeviceCheck-") + basiliskId);
+        QVERIFY(basiliskCheck != nullptr && basiliskCheck->property("checked").toBool());
+        QVERIFY(QMetaObject::invokeMethod(newDialog, "close"));
+        QTRY_VERIFY_WITH_TIMEOUT(!newDialog->property("visible").toBool(), 2000);
 
         // Drill into Razer Tartarus V2 -> lists both Tartarus profiles.
         controller.openDevice(QStringLiteral("dev:0003:1532:022b:788027903903"));

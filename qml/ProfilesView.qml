@@ -44,27 +44,8 @@ Item {
         return root.theme.muted;
     }
 
-    component ViewButton: Button {
-        id: viewButton
-
-        contentItem: Label {
-            textFormat: Text.PlainText
-            text: viewButton.text
-            font: viewButton.font
-            color: viewButton.highlighted ? root.theme.accentForeground : (!viewButton.enabled ? root.theme.muted : root.theme.foreground)
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            elide: Text.ElideRight
-        }
-        background: Rectangle {
-            implicitWidth: 96
-            implicitHeight: 36
-            color: viewButton.highlighted ? root.theme.accent : (viewButton.down ? root.theme.selection : (viewButton.hovered ? root.theme.surfaceHover : root.theme.surface))
-            border.color: viewButton.activeFocus ? root.theme.foreground : (viewButton.highlighted ? root.theme.accent : root.theme.border)
-            border.width: (viewButton.highlighted || viewButton.activeFocus) ? 2 : 1
-            radius: Math.min(4, root.theme.radius)
-            opacity: (viewButton.enabled || viewButton.highlighted) ? 1.0 : 0.45
-        }
+    component ViewButton: ThemedButton {
+        theme: root.theme
     }
 
     ColumnLayout {
@@ -173,10 +154,17 @@ Item {
 
                             objectName: "profileCard-" + modelData.id
                             Layout.fillWidth: true
-                            implicitHeight: Math.max(68, cardRow.implicitHeight + 24)
-                            padding: 14
+                            topInset: 0
+                            bottomInset: 0
+                            leftInset: 0
+                            rightInset: 0
+                            leftPadding: 14
+                            rightPadding: 14
+                            topPadding: 12
+                            bottomPadding: 12
+                            implicitHeight: Math.max(68, cardRow.implicitHeight + topPadding + bottomPadding)
                             focusPolicy: Qt.StrongFocus
-                            Accessible.name: String(modelData.name) + ", " + String(modelData.deviceName) + ", " + statusTag
+                            Accessible.name: String(modelData.name) + ", " + String(modelData.deviceSummary || modelData.deviceName) + ", " + statusTag
                             enabled: root.controller.connected && !root.controller.pending && !root.navigationLocked
                             onClicked: root.controller.openProfile(String(profileCard.modelData.id))
 
@@ -206,24 +194,38 @@ Item {
                                         elide: Text.ElideRight
                                     }
 
-                                    RowLayout {
+                                    Flow {
                                         Layout.fillWidth: true
                                         spacing: 6
 
-                                        Rectangle {
-                                            implicitWidth: devBadgeText.implicitWidth + 12
-                                            implicitHeight: devBadgeText.implicitHeight + 6
-                                            radius: Math.min(4, root.theme.radius)
-                                            color: root.theme.background
-                                            border.color: root.theme.border
+                                        Repeater {
+                                            model: profileCard.modelData.devices || []
 
-                                            Text {
-                                                id: devBadgeText
-                                                anchors.centerIn: parent
-                                                textFormat: Text.PlainText
-                                                text: String(profileCard.modelData.deviceName)
-                                                color: root.theme.foreground
-                                                font.pixelSize: Math.max(10, root.theme.textSize - 1)
+                                            Rectangle {
+                                                id: devBadge
+
+                                                required property var modelData
+
+                                                width: Math.min(devBadgeText.implicitWidth + 12, 220)
+                                                implicitWidth: width
+                                                implicitHeight: devBadgeText.implicitHeight + 6
+                                                radius: Math.min(4, root.theme.radius)
+                                                color: root.theme.background
+                                                border.color: root.theme.border
+
+                                                Text {
+                                                    id: devBadgeText
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    anchors.left: parent.left
+                                                    anchors.right: parent.right
+                                                    anchors.leftMargin: 6
+                                                    anchors.rightMargin: 6
+                                                    textFormat: Text.PlainText
+                                                    text: String(devBadge.modelData.displayName)
+                                                    color: root.theme.foreground
+                                                    font.pixelSize: Math.max(10, root.theme.textSize - 1)
+                                                    elide: Text.ElideRight
+                                                }
                                             }
                                         }
 
@@ -234,29 +236,18 @@ Item {
                                             color: root.theme.muted
                                             font.pixelSize: Math.max(10, root.theme.textSize - 1)
                                         }
-
-                                        Item {
-                                            Layout.fillWidth: true
-                                        }
                                     }
                                 }
 
-                                Rectangle {
-                                    implicitWidth: statusText.implicitWidth + 14
-                                    implicitHeight: statusText.implicitHeight + 6
-                                    radius: Math.min(4, root.theme.radius)
-                                    color: profileCard.statusTag === qsTr("Inactive") ? root.theme.background : Qt.alpha(profileCard.tagColor, root.theme.light ? 0.16 : 0.18)
-                                    border.color: profileCard.tagColor
-
-                                    Text {
-                                        id: statusText
-                                        anchors.centerIn: parent
-                                        textFormat: Text.PlainText
-                                        text: profileCard.statusTag
-                                        color: profileCard.tagColor
-                                        font.pixelSize: Math.max(10, root.theme.textSize - 1)
-                                        font.bold: profileCard.statusTag !== qsTr("Inactive")
-                                    }
+                                StatusBadge {
+                                    theme: root.theme
+                                    text: profileCard.statusTag
+                                    toneColor: profileCard.tagColor
+                                    fillColor: profileCard.statusTag === qsTr("Inactive") ? root.theme.background : Qt.alpha(profileCard.tagColor, root.theme.light ? 0.16 : 0.18)
+                                    boldText: profileCard.statusTag !== qsTr("Inactive")
+                                    fontSizeOffset: -1
+                                    minFontSize: 10
+                                    horizontalInset: 14
                                 }
 
                                 Text {

@@ -219,9 +219,9 @@ std::unique_ptr<DeviceDiscovery> createUdevDeviceDiscovery(QObject *parent = nul
 **Don't touch:** `ProfileStore` schema, `TartarusDevicePort` grab logic, or QML views.
 
 **Blocks:**
-- [ ] **V2.1.1.1** — Write failing contract tests (`tests/integration/device_discovery_test.cpp`, label `discovery`) covering grouping, Bluetooth, duplicates, access badges, and noise filtering (Red).
-- [ ] **V2.1.1.2** — Implement `UdevDeviceDiscovery` and wire read-only `Devices` listing through `Session` / IPC (Green).
-- [ ] **V2.1.1.3** — Verify: `ctest --test-dir build/dev -L discovery --output-on-failure --no-tests=error` and read-only host smoke check confirming Tartarus, Basilisk, Keychron, Blue Mic, BlackShark, and Bose appear cleanly.
+- [x] **V2.1.1.1** — Write failing contract tests (`tests/integration/device_discovery_test.cpp`, label `discovery`) covering grouping, Bluetooth, duplicates, access badges, and noise filtering (Red).
+- [x] **V2.1.1.2** — Implement `UdevDeviceDiscovery` and wire read-only `Devices` listing through `Session` / IPC (Green).
+- [x] **V2.1.1.3** — Verify: `ctest --test-dir build/dev -L discovery --output-on-failure --no-tests=error` and read-only host smoke check confirming Tartarus, Basilisk, Keychron, Blue Mic, BlackShark, and Bose appear cleanly.
 
 ---
 
@@ -249,17 +249,17 @@ Q_INVOKABLE void openProfile(const QString &profileId);
 **Don't touch:** `ProfileStore` schema (still v2 single-device here), `LiveSession` activation semantics, or `src/linux/*`.
 
 **Blocks:**
-- [ ] **V2.1.2.1** — Write failing UI navigation contract tests (`tests/ui/navigation_test.cpp`, label `navigation`) covering title auto-skip/key-skip, `Devices | Profiles` nav, device filtering, and active-banner persistence (Red).
-- [ ] **V2.1.2.2** — Implement `TitleScreen.qml`, `DevicesView.qml`, `DeviceProfilesView.qml`, `ProfilesView.qml`, and `Main.qml` navigation + `Controller` wiring (Green).
-- [ ] **V2.1.2.3** — Verify full quality contract + `ctest --test-dir build/dev -L navigation --output-on-failure --no-tests=error` and capture contrasting dark/light screenshots under `build/review/`.
+- [x] **V2.1.2.1** — Write failing UI navigation contract tests (`tests/ui/navigation_test.cpp`, label `navigation`) covering title auto-skip/key-skip, `Devices | Profiles` nav, device filtering, and active-banner persistence (Red).
+- [x] **V2.1.2.2** — Implement `TitleScreen.qml`, `DevicesView.qml`, `DeviceProfilesView.qml`, `ProfilesView.qml`, and `Main.qml` navigation + `Controller` wiring (Green).
+- [x] **V2.1.2.3** — Verify full quality contract + `ctest --test-dir build/dev -L navigation --output-on-failure --no-tests=error` and capture contrasting dark/light screenshots under `build/review/`.
 
 ---
 
 ### Phase V2.1 Checkpoint
 
-- [ ] **Engineering gate:** Full Build-Wide Quality Contract green (`dev`, `asan`, `clang-tidy`, `format-check`, `qml-check`, `-L discovery`, `-L navigation`).
-- [ ] **Independent audit (`code-auditor`):** Mode A Dual-Axis audit passes on both Spec & Principles and Architecture & Security.
-- [ ] **Matt gate (Venustas & acceptance):** Launch `xkeys` on your desk, judge the 600–900 ms title screen pacing & click/key skip, inspect all six of your real devices on the `Devices` view (including badges), drill into Tartarus → open an existing profile, switch to `Profiles`, and verify `omarchy-launch-or-focus` refocuses without replaying the title screen.
+- [x] **Engineering gate:** Full Build-Wide Quality Contract green (`dev`, `asan`, `clang-tidy`, `format-check`, `qml-check`, `-L discovery`, `-L navigation`).
+- [x] **Independent audit (`code-auditor`):** Mode A Dual-Axis audit passes on both Spec & Principles and Architecture & Security.
+- [x] **Matt gate (Venustas & acceptance):** Launch `xkeys` on your desk, judge the 600–900 ms title screen pacing & click/key skip, inspect all six of your real devices on the `Devices` view (including badges), drill into Tartarus → open an existing profile, switch to `Profiles`, and verify `omarchy-launch-or-focus` refocuses without replaying the title screen.
 
 ---
 
@@ -306,9 +306,9 @@ struct Profile {
 **Don't touch:** `src/linux/*` hardware drivers or QML layout styling.
 
 **Blocks:**
-- [ ] **V2.2.1.1** — Draft and record `docs/decisions/0010-multi-device-profiles.md` and write failing Schema v3 / v2-compat / IPC v4 tests (Red).
-- [ ] **V2.2.1.2** — Implement `DeviceEntry`, Schema v3 `ProfileStore`, generic control validation, and IPC v4 framing (Green).
-- [ ] **V2.2.1.3** — Verify `ctest --test-dir build/dev -L profiles --output-on-failure --no-tests=error` and full `dev` + `asan` suite.
+- [x] **V2.2.1.1** — Draft and record `docs/decisions/0010-multi-device-profiles.md` and write failing Schema v3 / v2-compat / IPC v4 tests (Red).
+- [x] **V2.2.1.2** — Implement `DeviceEntry`, Schema v3 `ProfileStore`, generic control validation, and IPC v4 framing (Green).
+- [x] **V2.2.1.3** — Verify `ctest --test-dir build/dev -L profiles --output-on-failure --no-tests=error` and full `dev` + `asan` suite.
 
 ---
 
@@ -333,17 +333,17 @@ Q_INVOKABLE void removeDeviceFromEditDraft(const QString &deviceId);
 **Don't touch:** `src/linux/*` hardware capture or `SleepMonitor`.
 
 **Blocks:**
-- [ ] **V2.2.2.1** — Write failing UI tests (`tests/ui/multi_device_ui_test.cpp`, label `multi-device`) covering multi-select creation, tabless 1-device vs tabbed 2-device workspace, device expansion, and `GenericControlList` (Red).
-- [ ] **V2.2.2.2** — Implement `NewProfileDialog.qml`, `GenericControlList.qml`, adaptive workspace tabs, and `Controller` multi-device draft management (Green).
-- [ ] **V2.2.2.3** — Verify full quality contract + `-L multi-device` and capture dark/light screenshots of 1-device, 2-device tabbed, and generic-list views.
+- [x] **V2.2.2.1** — Write failing UI tests (`tests/ui/multi_device_ui_test.cpp`, label `multi-device`) covering multi-select creation, tabless 1-device vs tabbed 2-device workspace, device expansion, and `GenericControlList` (Red).
+- [x] **V2.2.2.2** — Implement `NewProfileDialog.qml`, `GenericControlList.qml`, adaptive workspace tabs, and `Controller` multi-device draft management (Green).
+- [x] **V2.2.2.3** — Verify full quality contract + `-L multi-device` and capture dark/light screenshots of 1-device, 2-device tabbed, and generic-list views.
 
 ---
 
 ### Phase V2.2 Checkpoint
 
-- [ ] **Engineering gate:** Full Build-Wide Quality Contract green (`dev`, `asan`, `clang-tidy`, `format-check`, `qml-check`, `-L profiles`, `-L multi-device`).
-- [ ] **Independent audit (`code-auditor`):** Mode A Dual-Axis audit passes on both axes.
-- [ ] **Matt gate (Venustas & acceptance):** Create a 1-device profile (confirm zero tabs), create a 2-device `Warcraft` profile (Tartarus + Basilisk, confirm clean tab switching and generic control list), and expand the 1-device profile in Edit mode with a second device.
+- [x] **Engineering gate:** Full Build-Wide Quality Contract green (`dev`, `asan`, `clang-tidy`, `format-check`, `qml-check`, `-L profiles`, `-L multi-device`).
+- [x] **Independent audit (`code-auditor`):** Mode A Dual-Axis audit passes on both axes.
+- [x] **Matt gate (Venustas & acceptance):** Create a 1-device profile (confirm zero tabs), create a 2-device `Warcraft` profile (Tartarus + Basilisk, confirm clean tab switching and generic control list), and expand the 1-device profile in Edit mode with a second device.
 
 ---
 
@@ -576,3 +576,4 @@ std::unique_ptr<DevicePort> createDevicePortFor(const DiscoveredDevice &device,
 | :--- | :--- | :--- |
 | 2026-12-30 | Initial v2 orchestrated build plan drafted (`docs/v2-plan.md`) | Built against settled `docs/v2-design-outline.md` on `design/v2-multi-device-and-entry` |
 | 2026-12-30 | Clarify Pass accepted by Matt | Confirmed lossless v2 profile read with v3 write only on explicit Save (no silent rewrites), and explicit `Keypad Blank = suppress` vs `Mouse Unbound = pass-through` split |
+| 2027-01-01 | Phase V2.2 accepted with performance & de-verbosity pass | Matt decided `NewProfileDialog` starts at `0 / 8` selected from Profiles/Workspace (no implicit Tartarus auto-select); direct sysfs discovery + netlink cache cut cold daemon connect/scan from ~436 ms to ~38.6 ms; extracted `ThemedButton`, `ThemedDialog`, `StatusBadge` primitives and unified `sameProfileDevice` across Core/IPC/UI |

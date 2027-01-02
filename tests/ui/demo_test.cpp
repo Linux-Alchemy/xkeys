@@ -219,11 +219,13 @@ void UiDemoTest::createsEditsAndActivatesExplicitly()
     controller_->dismissTitle();
     click(QStringLiteral("navProfilesButton"));
     click(QStringLiteral("profilesNewProfileButton"));
-    QTRY_VERIFY(findItem(QStringLiteral("newProfileName")) != nullptr);
-    auto *name = findItem(QStringLiteral("newProfileName"));
+    QTRY_VERIFY(findItem(QStringLiteral("newProfileNameInput")) != nullptr);
+    auto *name = findItem(QStringLiteral("newProfileNameInput"));
     name->forceActiveFocus();
     for (const char letter : QByteArray("Alpha"))
         QTest::keyClick(window_, letter);
+    click(QStringLiteral("newProfileDeviceCheck-razer-tartarus-v2"));
+    name->forceActiveFocus();
     QTest::keyClick(window_, Qt::Key_Return);
     QTRY_VERIFY(controller_->hasProfile() && !controller_->pending());
     QCOMPARE(controller_->selectedProfileName(), QStringLiteral("Alpha"));

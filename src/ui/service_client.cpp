@@ -36,7 +36,7 @@ bool returnsProfile(Operation operation)
 ServiceClient::ServiceClient(QObject *parent) : QObject(parent)
 {
     m_socket.setReadBufferSize(maxFrameBytes + 1);
-    m_retry.setInterval(75);
+    m_retry.setInterval(10);
     m_deadline.setSingleShot(true);
 
     connect(&m_retry, &QTimer::timeout, this, &ServiceClient::tryConnect);
@@ -96,6 +96,7 @@ void ServiceClient::start(const QString &socketPath, const QString &profilesDir,
     }
 
     m_startClock.start();
+    m_retry.setInterval(10);
     setState(State::Connecting);
     m_retry.start();
     tryConnect();
@@ -171,6 +172,11 @@ void ServiceClient::tryConnect()
     if (m_startClock.elapsed() >= timeoutMs) {
         fail(QStringLiteral("The service did not start in time."));
         return;
+    }
+    if (m_startClock.elapsed() >= 250 && m_retry.interval() < 50) {
+        m_retry.setInterval(50);
+    } else if (m_startClock.elapsed() >= 60 && m_retry.interval() < 25) {
+        m_retry.setInterval(25);
     }
 
     if (m_socket.state() == QLocalSocket::UnconnectedState) {

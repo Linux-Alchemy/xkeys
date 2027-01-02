@@ -116,11 +116,11 @@ bool knownControl(const DeviceId &device, const ControlId &id)
     return spec != nullptr && findControl(*spec, id) != nullptr;
 }
 
-bool isValidGenericControlId(const ControlId &id)
+bool parseGenericControlId(QStringView id, bool *isImpulse)
 {
     std::array<QStringView, 4> parts{};
     std::size_t count = 0;
-    if (!splitExact(QStringView(id), u':', parts, count, 4) || count != 4) {
+    if (!splitExact(id, u':', parts, count, 4) || count != 4) {
         return false;
     }
     if (parts[0] != QLatin1StringView("ev")) {
@@ -139,25 +139,27 @@ bool isValidGenericControlId(const ControlId &id)
     }
 
     const QStringView type = parts[2];
-    if (type != QLatin1StringView("key") && type != QLatin1StringView("rel_pos") &&
-        type != QLatin1StringView("rel_neg")) {
+    const bool impulse =
+        type == QLatin1StringView("rel_pos") || type == QLatin1StringView("rel_neg");
+    if (!impulse && type != QLatin1StringView("key")) {
         return false;
     }
 
-    return parseCanonicalDecimalRange(parts[3], 1, maxGenericControlCode);
+    if (!parseCanonicalDecimalRange(parts[3], 1, maxGenericControlCode)) {
+        return false;
+    }
+    if (isImpulse != nullptr) {
+        *isImpulse = impulse;
+    }
+    return true;
 }
+
+bool isValidGenericControlId(const ControlId &id) { return parseGenericControlId(id); }
 
 bool isImpulseGenericControlId(const ControlId &id)
 {
-    if (!isValidGenericControlId(id)) {
-        return false;
-    }
-    std::array<QStringView, 4> parts{};
-    std::size_t count = 0;
-    if (!splitExact(QStringView(id), u':', parts, count, 4) || count != 4) {
-        return false;
-    }
-    return parts[2] == QLatin1StringView("rel_pos") || parts[2] == QLatin1StringView("rel_neg");
+    bool impulse = false;
+    return parseGenericControlId(id, &impulse) && impulse;
 }
 
 bool isValidProfileDeviceId(const DeviceId &id)
@@ -179,6 +181,20 @@ bool isValidProfileDeviceId(const DeviceId &id)
         return parseCanonicalDecimalRange(parts[5], 2, maxDiscoveredCollisionSuffix);
     }
     return true;
+}
+
+bool sameProfileDevice(const DeviceId &deviceIdA, const DeviceId &specIdA,
+                       const DeviceId &deviceIdB, const DeviceId &specIdB)
+{
+    if (deviceIdA == deviceIdB) {
+        return true;
+    }
+    if (specIdA != specIdB || findDeviceSpec(specIdA) == nullptr) {
+        return false;
+    }
+    // Only collapse a legacy bare-spec ID (deviceId == specId from Schema v2) with a discovered
+    // hardware ID for that same registered spec; two distinct physical units stay distinct.
+    return deviceIdA == specIdA || deviceIdB == specIdB;
 }
 
 bool validControlForDevice(const DeviceEntry &entry, const ControlId &id)
