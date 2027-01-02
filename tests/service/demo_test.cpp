@@ -225,7 +225,8 @@ void ServiceDemoTest::profileLifecycleAndRevisionChecks()
     QCOMPARE(state(edit)->mode, Mode::Edit);
     QCOMPARE(state(edit)->editProfileId, alpha.id);
 
-    alpha.layers[0][QStringLiteral("key01")] = {QStringLiteral("Break even"), {29, 56, 18}};
+    alpha.devices[0].layers[0][QStringLiteral("key01")] = {QStringLiteral("Break even"),
+                                                           {29, 56, 18}};
     const auto edited = profile(request(socket, Operation::SaveProfile, saveArgs(alpha)));
     QVERIFY(edited);
     QCOMPARE(edited.value().revision, 2);
@@ -234,7 +235,7 @@ void ServiceDemoTest::profileLifecycleAndRevisionChecks()
     QCOMPARE(current->mode, Mode::Edit);
     QVERIFY(current->activeId.isEmpty());
 
-    alpha.layers[0][QStringLiteral("key01")] = {};
+    alpha.devices[0].layers[0][QStringLiteral("key01")] = {};
     QVERIFY(error(request(socket, Operation::SaveProfile, saveArgs(alpha))).contains("changed"));
     const auto afterStaleSave = profile(request(socket, Operation::LoadProfile, profileId(alpha)));
     QVERIFY(afterStaleSave);
@@ -291,7 +292,8 @@ void ServiceDemoTest::simulatesBoundBlankAndUnknown()
     QVERIFY(created);
     auto alpha = created.value();
     QVERIFY(state(request(socket, Operation::Edit, profileId(alpha))));
-    alpha.layers[0][QStringLiteral("key01")] = {QStringLiteral("Break even"), {29, 56, 18}};
+    alpha.devices[0].layers[0][QStringLiteral("key01")] = {QStringLiteral("Break even"),
+                                                           {29, 56, 18}};
     const auto saved = profile(request(socket, Operation::SaveProfile, saveArgs(alpha)));
     QVERIFY(saved);
     QVERIFY(state(request(socket, Operation::Activate, versionedProfile(saved.value()))));
@@ -393,8 +395,8 @@ void ServiceDemoTest::rejectsMalformedRequests()
         QCOMPARE(reply.value(QStringLiteral("ok")), QJsonValue(false));
         QVERIFY(!error(reply).isEmpty());
     };
-    checkRejected(QStringLiteral("version"), 2);
-    checkRejected(QStringLiteral("version"), QStringLiteral("3"));
+    checkRejected(QStringLiteral("version"), 3);
+    checkRejected(QStringLiteral("version"), QStringLiteral("4"));
     checkRejected(QStringLiteral("op"), QStringLiteral("resolve"));
     checkRejected(QStringLiteral("op"), false);
     checkRejected(QStringLiteral("control"), true);
@@ -420,7 +422,7 @@ void ServiceDemoTest::rejectsMalformedReplies()
     extra.insert(QStringLiteral("error"), QStringLiteral("Unexpected."));
     QVERIFY(!parseReply(extra, reset, message, payload));
     auto wrongVersion = successReply(reset.id);
-    wrongVersion.insert(QStringLiteral("version"), 2);
+    wrongVersion.insert(QStringLiteral("version"), 3);
     QVERIFY(!parseReply(wrongVersion, reset, message, payload));
     auto wrongData = successReply(reset.id);
     wrongData.insert(QStringLiteral("data"), QJsonArray{});
@@ -453,7 +455,7 @@ void ServiceDemoTest::abortsInvalidFrames_data()
     QTest::addColumn<QByteArray>("input");
     QTest::newRow("invalid JSON") << QByteArray("{\n");
     QTest::newRow("invalid ID") << QByteArray(
-        "{\"id\":3,\"version\":3,\"op\":\"stop\",\"args\":{}}\n");
+        "{\"id\":3,\"version\":4,\"op\":\"stop\",\"args\":{}}\n");
     QTest::newRow("oversize without newline") << QByteArray(maxFrameBytes + 1, ' ');
     QTest::newRow("idle partial frame") << QByteArray("{");
 }
@@ -486,7 +488,8 @@ void ServiceDemoTest::releasesLeaseAndHeldOutputsOnDisconnect()
     QCOMPARE(error(request(second, Operation::Edit, profileId(alpha))),
              QStringLiteral("Another editor is using the demo."));
 
-    alpha.layers[0][QStringLiteral("key01")] = {QStringLiteral("Break even"), {29, 56, 18}};
+    alpha.devices[0].layers[0][QStringLiteral("key01")] = {QStringLiteral("Break even"),
+                                                           {29, 56, 18}};
     const auto saved = profile(request(first, Operation::SaveProfile, saveArgs(alpha)));
     QVERIFY(saved);
     QVERIFY(state(request(first, Operation::Activate, versionedProfile(saved.value()))));

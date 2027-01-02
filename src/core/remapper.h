@@ -14,6 +14,7 @@ class Remapper
   public:
     Resolution consume(const ControlEvent &event);
     OutputBatch reset();
+    Result<void> activate(const DeviceEntry &entry);
     Result<void> activate(const Profile &profile);
     bool isActive() const;
     int activeLayer() const;
@@ -24,7 +25,7 @@ class Remapper
     void pressChord(const QList<int> &chord, OutputBatch &output);
     void releaseChord(const QList<int> &chord, OutputBatch &output);
 
-    std::optional<Profile> m_profile;
+    std::optional<DeviceEntry> m_entry;
     const DeviceSpec *m_spec = nullptr;
     QMap<ControlId, Resolution> m_held;
     QMap<int, int> m_owners;

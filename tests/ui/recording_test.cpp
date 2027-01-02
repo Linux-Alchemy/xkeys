@@ -246,10 +246,10 @@ void RecordingUiTest::init()
     const auto loaded = store.load(controller_->selectedProfileId());
     QVERIFY(loaded);
     auto profile = loaded.value();
-    profile.layers[0].insert(key01, {QStringLiteral("Previous"), existingChord});
-    profile.layers[0].insert(QStringLiteral("dpadLeft"), {{}, ordinaryChord});
-    profile.layers[1].insert(key01, {QStringLiteral("Previous"), existingChord});
-    profile.layers[1].insert(key03, {QStringLiteral("Layer two"), layerTwoChord});
+    profile.devices[0].layers[0].insert(key01, {QStringLiteral("Previous"), existingChord});
+    profile.devices[0].layers[0].insert(QStringLiteral("dpadLeft"), {{}, ordinaryChord});
+    profile.devices[0].layers[1].insert(key01, {QStringLiteral("Previous"), existingChord});
+    profile.devices[0].layers[1].insert(key03, {QStringLiteral("Layer two"), layerTwoChord});
     QVERIFY(store.save(profile, profile.revision));
     controller_->selectProfile(profile.id);
     QTRY_VERIFY(!controller_->pending());
@@ -376,7 +376,8 @@ void RecordingUiTest::verifyStored(const QString &id, const Binding &binding, in
     const ProfileStore store(profilePath_);
     const auto saved = store.load(controller_->selectedProfileId());
     QVERIFY(saved);
-    QCOMPARE(saved.value().layers.at(static_cast<std::size_t>(layer - 1)).value(id), binding);
+    QCOMPARE(saved.value().devices[0].layers.at(static_cast<std::size_t>(layer - 1)).value(id),
+             binding);
 }
 
 void RecordingUiTest::saveImage(const QString &name)
@@ -487,7 +488,7 @@ void RecordingUiTest::previewDoesNotChangeActiveProfile()
     const auto second = store.load(secondId);
     QVERIFY(second);
     auto profile = second.value();
-    profile.layers[0].insert(key01, {{}, layerTwoChord});
+    profile.devices[0].layers[0].insert(key01, {{}, layerTwoChord});
     QVERIFY(store.save(profile, profile.revision));
     controller_->selectProfile(firstId);
     QTRY_VERIFY(!controller_->pending());
@@ -535,7 +536,7 @@ void RecordingUiTest::previewDoesNotChangeActiveProfile()
     const auto first = store.load(firstId);
     QVERIFY(first);
     profile = first.value();
-    profile.layers[0].insert(key01, {{}, ordinaryChord});
+    profile.devices[0].layers[0].insert(key01, {{}, ordinaryChord});
     QVERIFY(store.save(profile, profile.revision));
     controller_->selectProfile(firstId);
     QTRY_VERIFY(!controller_->pending());
@@ -793,6 +794,7 @@ void RecordingUiTest::lossCancelsRecording()
     QCOMPARE(saved.value().size(), 1);
     QCOMPARE(saved.value()
                  .constFirst()
+                 .devices[0]
                  .layers.at(static_cast<std::size_t>(layer - 1))
                  .value(key01)
                  .chord,

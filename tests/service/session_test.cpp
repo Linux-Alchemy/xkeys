@@ -373,12 +373,12 @@ Profile createTestProfile(const QString &profilesDir)
     ProfileStore store(profilesDir);
     Profile profile = makeBlankProfile(QStringLiteral("11111111-1111-4111-8111-111111111111"),
                                        QStringLiteral("Trading"));
-    profile.thumbLayer = true;
-    profile.layers[0][QStringLiteral("key01")] = {QStringLiteral("Break even"),
-                                                  {KEY_LEFTCTRL, KEY_LEFTALT, KEY_E}};
-    profile.layers[1][QStringLiteral("key01")] = {QStringLiteral("Flatten"),
-                                                  {KEY_LEFTSHIFT, KEY_F}};
-    profile.layers[0][QStringLiteral("wheelUp")] = {QStringLiteral("Zoom"), {KEY_EQUAL}};
+    profile.devices[0].thumbLayer = true;
+    profile.devices[0].layers[0][QStringLiteral("key01")] = {QStringLiteral("Break even"),
+                                                             {KEY_LEFTCTRL, KEY_LEFTALT, KEY_E}};
+    profile.devices[0].layers[1][QStringLiteral("key01")] = {QStringLiteral("Flatten"),
+                                                             {KEY_LEFTSHIFT, KEY_F}};
+    profile.devices[0].layers[0][QStringLiteral("wheelUp")] = {QStringLiteral("Zoom"), {KEY_EQUAL}};
     const auto saved = store.save(profile, 0);
     Q_ASSERT(saved);
     profile.revision = saved.value();

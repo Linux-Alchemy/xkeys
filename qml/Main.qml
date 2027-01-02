@@ -36,12 +36,7 @@ ApplicationWindow {
     Material.foreground: root.theme.foreground
 
     function controlName(id: string): string {
-        for (let index = 0; index < controller.controls.length; ++index) {
-            const control = controller.controls[index];
-            if (control.controlId === id)
-                return id.startsWith("key") ? qsTr("Button %1").arg(control.label) : control.label;
-        }
-        return "";
+        return id.length > 0 ? controller.friendlyControlName(id) : "";
     }
     function profileIndex(): int {
         for (let index = 0; index < controller.profiles.length; ++index) {
@@ -86,8 +81,11 @@ ApplicationWindow {
                 return qsTr("Previewing %1 · Layer %2 · read only. Choose Activate, Test, or Edit explicitly.").arg(controller.selectedProfileName).arg(controller.editLayer);
             return qsTr("Previewing %1 · Layer %2 · read only. Choose Edit to change bindings or Activate to use this profile.").arg(controller.selectedProfileName).arg(controller.editLayer);
         }
-        if (controller.editing)
+        if (controller.editing) {
+            if (controller.selectedDeviceIsGeneric)
+                return qsTr("Layer %1: select or add a control for %2, click Start recording, then press the shortcut on your keyboard. Save or Cancel explicitly.").arg(controller.editLayer).arg(controller.selectedDeviceDisplayName);
             return controller.liveMode ? qsTr("Layer %1: click a control or press it on the Tartarus, click Start recording, then press the shortcut on your keyboard. Save or Cancel explicitly.").arg(controller.editLayer) : qsTr("Layer %1: select a button and recording device, click Start recording, then press the shortcut when ready. Save or Cancel explicitly.").arg(controller.editLayer);
+        }
         if (controller.liveMode) {
             if (controller.mode === "Active")
                 return qsTr("Mappings are active on the Tartarus and continue if you close this window. Click Deactivate to restore factory behaviour.");
@@ -110,65 +108,14 @@ ApplicationWindow {
         font.pixelSize: Math.max(11, root.theme.textSize + 1)
         wrapMode: Text.Wrap
     }
-    component ActionButton: Button {
-        id: actionButton
-
-        contentItem: Label {
-            textFormat: Text.PlainText
-            text: actionButton.text
-            font: actionButton.font
-            color: actionButton.highlighted ? root.theme.accentForeground : (!actionButton.enabled ? root.theme.muted : root.theme.foreground)
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            elide: Text.ElideRight
-        }
-        background: Rectangle {
-            implicitWidth: 88
-            implicitHeight: 36
-            color: actionButton.highlighted ? root.theme.accent : (actionButton.down ? root.theme.selection : (actionButton.hovered ? root.theme.surfaceHover : root.theme.surface))
-            border.color: actionButton.activeFocus ? root.theme.foreground : (actionButton.highlighted ? root.theme.accent : root.theme.border)
-            border.width: (actionButton.highlighted || actionButton.activeFocus) ? 2 : 1
-            radius: Math.min(4, root.theme.radius)
-            opacity: (actionButton.enabled || actionButton.highlighted) ? 1.0 : 0.45
-        }
+    component ActionButton: ThemedButton {
+        theme: root.theme
+        minWidth: 88
     }
-    component AppDialog: Dialog {
+    component AppDialog: ThemedDialog {
         id: appDialog
 
-        anchors.centerIn: Overlay.overlay
-        modal: true
-        enter: Transition {}
-        exit: Transition {}
-        padding: 18
-        Material.background: root.theme.surface
-        Material.foreground: root.theme.foreground
-        Overlay.modal: Rectangle {
-            color: Qt.alpha(root.theme.light ? root.theme.foreground : root.theme.background, 0.45)
-        }
-        background: Rectangle {
-            color: root.theme.surface
-            border.color: root.theme.border
-            radius: root.theme.radius
-        }
-        header: Item {
-            implicitWidth: dialogTitle.implicitWidth + 36
-            implicitHeight: dialogTitle.implicitHeight + 24
-            Text {
-                id: dialogTitle
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.leftMargin: 18
-                anchors.rightMargin: 18
-                anchors.topMargin: 16
-                textFormat: Text.PlainText
-                text: appDialog.title
-                color: root.theme.foreground
-                font.pixelSize: Math.max(15, root.theme.textSize + 4)
-                font.bold: true
-                elide: Text.ElideRight
-            }
-        }
+        theme: root.theme
         footer: DialogButtonBox {
             standardButtons: Dialog.Ok | Dialog.Cancel
             padding: 14
@@ -324,7 +271,7 @@ ApplicationWindow {
             Rectangle {
                 objectName: "disconnectedCard"
                 anchors.centerIn: parent
-                visible: !root.controller.connected
+                visible: !root.controller.connected && root.controller.statusText === "Disconnected"
                 width: Math.min(parent.width - 40, 480)
                 implicitHeight: disconnectedColumn.implicitHeight + 44
                 color: root.theme.surface
@@ -373,7 +320,7 @@ ApplicationWindow {
                 controller: root.controller
                 theme: root.theme
                 navigationLocked: root.bindingTransaction
-                onRequestNewProfile: newProfileDialog.open()
+                onRequestNewProfile: deviceId => newProfileDialog.openForDevice(deviceId)
             }
 
             ProfilesView {
@@ -513,6 +460,15 @@ ApplicationWindow {
                         objectName: "holdMode"
                         text: qsTr("Hold controls")
                         enabled: !root.controller.pending
+                        contentItem: Text {
+                            leftPadding: holdMode.indicator && !holdMode.mirrored ? holdMode.indicator.width + holdMode.spacing : 0
+                            rightPadding: holdMode.indicator && holdMode.mirrored ? holdMode.indicator.width + holdMode.spacing : 0
+                            textFormat: Text.PlainText
+                            text: holdMode.text
+                            font: holdMode.font
+                            color: holdMode.enabled ? root.theme.foreground : root.theme.muted
+                            verticalAlignment: Text.AlignVCenter
+                        }
                         onClicked: {
                             if (!checked && root.controller.heldControls.length > 0)
                                 root.controller.releaseAll();
@@ -528,6 +484,83 @@ ApplicationWindow {
                         text: qsTr("Release all")
                         enabled: root.controller.heldControls.length > 0 && !root.controller.pending
                         onClicked: root.controller.releaseAll()
+                    }
+                }
+
+                Flow {
+                    objectName: "deviceTabBar"
+                    Layout.fillWidth: true
+                    visible: root.showWorkspace && root.controller.selectedProfileDevices.length > 1
+                    spacing: 8
+
+                    Repeater {
+                        model: root.controller.selectedProfileDevices
+
+                        Button {
+                            id: deviceTab
+
+                            required property var modelData
+                            required property int index
+
+                            readonly property string tabDeviceId: String(modelData.deviceId)
+                            readonly property bool activeTab: root.controller.activeDeviceTabId === tabDeviceId
+                            readonly property bool isConnected: Boolean(modelData.connected)
+
+                            objectName: "deviceTab-" + tabDeviceId
+                            highlighted: activeTab
+                            enabled: root.controller.connected && !root.controller.pending && !root.bindingTransaction
+                            topPadding: 6
+                            bottomPadding: 6
+                            leftPadding: 12
+                            rightPadding: 12
+                            focusPolicy: Qt.StrongFocus
+                            Accessible.name: String(modelData.displayName) + (isConnected ? "" : ", Offline")
+                            onClicked: root.controller.setActiveDeviceTab(deviceTab.tabDeviceId)
+
+                            background: Rectangle {
+                                implicitHeight: 34
+                                color: deviceTab.activeTab ? root.theme.accent : (deviceTab.down ? root.theme.selection : (deviceTab.hovered ? root.theme.surfaceHover : root.theme.surface))
+                                border.color: deviceTab.activeFocus ? root.theme.foreground : (deviceTab.activeTab ? root.theme.accent : root.theme.border)
+                                border.width: (deviceTab.activeFocus || deviceTab.activeTab) ? 2 : 1
+                                radius: Math.min(4, root.theme.radius)
+                                opacity: (deviceTab.enabled || deviceTab.activeTab) ? 1.0 : 0.45
+                            }
+
+                            contentItem: RowLayout {
+                                spacing: 6
+
+                                Text {
+                                    Layout.maximumWidth: 200
+                                    textFormat: Text.PlainText
+                                    text: String(deviceTab.modelData.displayName)
+                                    color: deviceTab.activeTab ? root.theme.accentForeground : (!deviceTab.enabled ? root.theme.muted : root.theme.foreground)
+                                    font.pixelSize: Math.max(11, root.theme.textSize)
+                                    font.bold: deviceTab.activeTab
+                                    elide: Text.ElideRight
+                                }
+
+                                Rectangle {
+                                    objectName: "deviceTabOffline-" + deviceTab.tabDeviceId
+                                    visible: !deviceTab.isConnected
+                                    implicitWidth: tabOfflineLabel.implicitWidth + 8
+                                    implicitHeight: tabOfflineLabel.implicitHeight + 4
+                                    radius: Math.min(4, root.theme.radius)
+                                    color: deviceTab.activeTab ? Qt.alpha(root.theme.accentForeground, 0.2) : Qt.alpha(root.theme.orange, root.theme.light ? 0.16 : 0.18)
+                                    border.color: deviceTab.activeTab ? root.theme.accentForeground : root.theme.orange
+                                    border.width: 1
+
+                                    Text {
+                                        id: tabOfflineLabel
+                                        anchors.centerIn: parent
+                                        textFormat: Text.PlainText
+                                        text: qsTr("Offline")
+                                        color: deviceTab.activeTab ? root.theme.accentForeground : root.theme.orange
+                                        font.pixelSize: Math.max(9, root.theme.textSize - 2)
+                                        font.bold: true
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -554,11 +587,21 @@ ApplicationWindow {
                         onClicked: root.controller.setEditLayer(2)
                     }
                     CheckBox {
+                        id: thumbLayerCheckbox
                         objectName: "thumbLayerCheckbox"
-                        visible: root.controller.editing
+                        visible: root.controller.editing && root.controller.selectedDeviceSupportsThumbLayer
                         text: qsTr("Hold thumb for Layer 2")
                         checked: root.controller.thumbLayer
                         enabled: !root.controller.pending && !root.bindingTransaction
+                        contentItem: Text {
+                            leftPadding: thumbLayerCheckbox.indicator && !thumbLayerCheckbox.mirrored ? thumbLayerCheckbox.indicator.width + thumbLayerCheckbox.spacing : 0
+                            rightPadding: thumbLayerCheckbox.indicator && thumbLayerCheckbox.mirrored ? thumbLayerCheckbox.indicator.width + thumbLayerCheckbox.spacing : 0
+                            textFormat: Text.PlainText
+                            text: thumbLayerCheckbox.text
+                            font: thumbLayerCheckbox.font
+                            color: thumbLayerCheckbox.enabled ? root.theme.foreground : root.theme.muted
+                            verticalAlignment: Text.AlignVCenter
+                        }
                         onClicked: {
                             root.controller.setThumbLayer(checked);
                             checked = Qt.binding(() => root.controller.thumbLayer);
@@ -567,8 +610,15 @@ ApplicationWindow {
                     AppText {
                         Layout.fillWidth: true
                         visible: root.controller.editing
-                        text: root.controller.recordingState === "Draft" ? qsTr("Switching layers discards this unsaved draft.") : (!root.controller.thumbLayer ? qsTr("Enable the thumb control to use Layer 2 during playback.") : qsTr("The thumb switches layers; it does not send a shortcut."))
+                        text: root.controller.recordingState === "Draft" ? qsTr("Switching layers discards this unsaved draft.") : (!root.controller.selectedDeviceSupportsThumbLayer ? qsTr("Per-device layers · Generic controls.") : (!root.controller.thumbLayer ? qsTr("Enable the thumb control to use Layer 2 during playback.") : qsTr("The thumb switches layers; it does not send a shortcut.")))
                         color: root.theme.muted
+                    }
+                    ActionButton {
+                        objectName: "manageDevicesButton"
+                        visible: root.controller.editing
+                        text: qsTr("Manage devices")
+                        enabled: !root.controller.pending && !root.bindingTransaction
+                        onClicked: manageDevicesDialog.open()
                     }
                 }
 
@@ -602,7 +652,7 @@ ApplicationWindow {
 
                             AppText {
                                 Layout.fillWidth: true
-                                text: root.controller.profiles.length > 0 ? qsTr("Select a profile to inspect or edit") : qsTr("Create your first Tartarus profile")
+                                text: root.controller.profiles.length > 0 ? qsTr("Select a profile to inspect or edit") : qsTr("Create your first profile")
                                 font.pixelSize: Math.max(16, root.theme.textSize + 5)
                                 font.bold: true
                                 color: root.theme.foreground
@@ -628,6 +678,7 @@ ApplicationWindow {
                         spacing: 22
                         Keypad {
                             objectName: "keypad"
+                            visible: !root.controller.selectedDeviceIsGeneric
                             theme: root.theme
                             Layout.fillWidth: true
                             Layout.fillHeight: true
@@ -647,8 +698,19 @@ ApplicationWindow {
                                     root.controller.simulate(controlId, holdMode.checked);
                             }
                         }
+                        GenericControlList {
+                            visible: root.controller.selectedDeviceIsGeneric
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Layout.minimumWidth: 300
+                            controller: root.controller
+                            theme: root.theme
+                            bindingTransaction: root.bindingTransaction
+                        }
                         ColumnLayout {
                             Layout.preferredWidth: root.controller.editing ? 350 : 240
+                            Layout.minimumWidth: root.controller.editing ? 350 : 240
+                            Layout.maximumWidth: root.controller.editing ? 350 : 240
                             Layout.fillHeight: root.controller.editing
                             Layout.alignment: Qt.AlignVCenter
                             spacing: 10
@@ -683,7 +745,7 @@ ApplicationWindow {
                                     AppText {
                                         objectName: "profilePreviewSummary"
                                         Layout.fillWidth: true
-                                        text: root.controller.thumbLayer ? qsTr("Saved bindings · Layer %1\nThumb control: hold for Layer 2.").arg(root.controller.editLayer) : qsTr("Saved bindings · Layer %1\nThumb layer switching is off.").arg(root.controller.editLayer)
+                                        text: !root.controller.selectedDeviceSupportsThumbLayer ? qsTr("Saved bindings · Layer %1\nGeneric control list (keyboard shortcuts only).").arg(root.controller.editLayer) : (root.controller.thumbLayer ? qsTr("Saved bindings · Layer %1\nThumb control: hold for Layer 2.").arg(root.controller.editLayer) : qsTr("Saved bindings · Layer %1\nThumb layer switching is off.").arg(root.controller.editLayer))
                                         color: root.theme.foreground
                                     }
                                 }
@@ -813,23 +875,35 @@ ApplicationWindow {
         }
     }
 
-    AppDialog {
+    Connections {
+        target: root.controller
+        function onConnectionChanged(): void {
+            if (!root.controller.connected) {
+                if (renameDialog.visible)
+                    renameDialog.close();
+                if (deleteDialog.visible)
+                    deleteDialog.close();
+            }
+        }
+        function onProfileChanged(): void {
+            if (!root.controller.hasProfile) {
+                if (renameDialog.visible)
+                    renameDialog.close();
+                if (deleteDialog.visible)
+                    deleteDialog.close();
+            }
+        }
+    }
+
+    NewProfileDialog {
         id: newProfileDialog
-        objectName: "newProfileDialog"
-        title: qsTr("New blank profile")
-        onOpened: {
-            newName.text = "";
-            newName.forceActiveFocus();
-        }
-        onAccepted: root.controller.createProfile(newName.text)
-        TextField {
-            id: newName
-            onAccepted: newProfileDialog.accept()
-            objectName: "newProfileName"
-            implicitWidth: 320
-            placeholderText: qsTr("Profile name")
-            maximumLength: 80
-        }
+        controller: root.controller
+        theme: root.theme
+    }
+    ManageDevicesDialog {
+        id: manageDevicesDialog
+        controller: root.controller
+        theme: root.theme
     }
     AppDialog {
         id: renameDialog

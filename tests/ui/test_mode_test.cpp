@@ -88,11 +88,11 @@ class UiTestModeTest : public QObject
         ProfileStore store(profilesDir);
         Profile profile = makeBlankProfile(QStringLiteral("22222222-2222-4222-8222-222222222222"),
                                            QStringLiteral("TopstepX"));
-        profile.thumbLayer = true;
-        profile.layers[0][QStringLiteral("key01")] = {QStringLiteral("Break even"),
-                                                      {KEY_LEFTCTRL, KEY_LEFTALT, KEY_E}};
-        profile.layers[1][QStringLiteral("key01")] = {QStringLiteral("Flatten"),
-                                                      {KEY_LEFTSHIFT, KEY_F}};
+        profile.devices[0].thumbLayer = true;
+        profile.devices[0].layers[0][QStringLiteral("key01")] = {
+            QStringLiteral("Break even"), {KEY_LEFTCTRL, KEY_LEFTALT, KEY_E}};
+        profile.devices[0].layers[1][QStringLiteral("key01")] = {QStringLiteral("Flatten"),
+                                                                 {KEY_LEFTSHIFT, KEY_F}};
         const auto saved = store.save(profile, 0);
         QVERIFY(saved);
 

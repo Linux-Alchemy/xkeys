@@ -30,11 +30,12 @@ Profile layeredProfile()
 {
     auto profile = makeBlankProfile(QStringLiteral("abcdef00-1000-4000-8000-000000000002"),
                                     QStringLiteral("Layered"));
-    profile.thumbLayer = true;
-    profile.layers[0][first] = {QStringLiteral("First action"), {KEY_LEFTCTRL, KEY_E}};
-    profile.layers[1][first] = {QStringLiteral("Second action"), {KEY_LEFTSHIFT, KEY_F}};
-    profile.layers[0][thumb] = {{}, {KEY_A}};
-    profile.layers[1][thumb] = {{}, {KEY_B}};
+    auto &device = profile.devices[0];
+    device.thumbLayer = true;
+    device.layers[0][first] = {QStringLiteral("First action"), {KEY_LEFTCTRL, KEY_E}};
+    device.layers[1][first] = {QStringLiteral("Second action"), {KEY_LEFTSHIFT, KEY_F}};
+    device.layers[0][thumb] = {{}, {KEY_A}};
+    device.layers[1][thumb] = {{}, {KEY_B}};
     return profile;
 }
 
@@ -60,6 +61,7 @@ class RemapperTest : public QObject
     void invalidProfileLeavesActiveProfileInPlace();
     void balancesWheelTaps();
     void resetsOwnershipInReverseFirstDownOrder();
+    void remapsGenericDeviceEntryButtonsImpulsesAndUnboundControls();
 
   private:
     Remapper m_remapper;
@@ -116,7 +118,8 @@ void RemapperTest::derivesChordLabels()
 void RemapperTest::emitsOrderedTransitions()
 {
     auto profile = layeredProfile();
-    profile.layers[0][first] = {QStringLiteral("Action label"), {KEY_LEFTCTRL, KEY_LEFTALT, KEY_E}};
+    profile.devices[0].layers[0][first] = {QStringLiteral("Action label"),
+                                           {KEY_LEFTCTRL, KEY_LEFTALT, KEY_E}};
     QVERIFY(m_remapper.activate(profile));
 
     const auto press = m_remapper.consume({first, Press});
@@ -142,7 +145,7 @@ void RemapperTest::emitsOrderedTransitions()
 void RemapperTest::blankInBothLayers()
 {
     auto profile = emptyProfile();
-    profile.thumbLayer = true;
+    profile.devices[0].thumbLayer = true;
     QVERIFY(m_remapper.activate(profile));
     const auto checkBlank = [&](int layer) {
         const auto press = m_remapper.consume({first, Press});
@@ -169,7 +172,7 @@ void RemapperTest::blankInBothLayers()
 void RemapperTest::thumbAsOrdinaryButton()
 {
     auto profile = layeredProfile();
-    profile.thumbLayer = false;
+    profile.devices[0].thumbLayer = false;
     QVERIFY(m_remapper.activate(profile));
 
     const auto press = m_remapper.consume({thumb, Press});
@@ -263,8 +266,8 @@ void RemapperTest::thumbAndKeyReleaseOrder()
 void RemapperTest::sharedKeysReleaseWithLastOwner()
 {
     auto profile = emptyProfile();
-    profile.layers[0][first] = {{}, {KEY_LEFTCTRL, KEY_E}};
-    profile.layers[0][second] = {{}, {KEY_LEFTCTRL, KEY_E, KEY_F}};
+    profile.devices[0].layers[0][first] = {{}, {KEY_LEFTCTRL, KEY_E}};
+    profile.devices[0].layers[0][second] = {{}, {KEY_LEFTCTRL, KEY_E, KEY_F}};
     QVERIFY(m_remapper.activate(profile));
 
     QCOMPARE(m_remapper.consume({first, Press}).output,
@@ -337,7 +340,7 @@ void RemapperTest::refusesActivationWhileControlsHeld()
 void RemapperTest::invalidProfileLeavesActiveProfileInPlace()
 {
     auto invalid = emptyProfile();
-    invalid.layers[1].remove(first);
+    invalid.devices[0].layers[1].remove(first);
     const auto firstAttempt = m_remapper.activate(invalid);
     QVERIFY(!firstAttempt);
     QCOMPARE(firstAttempt.error().code, ErrorCode::Invalid);
@@ -357,9 +360,9 @@ void RemapperTest::invalidProfileLeavesActiveProfileInPlace()
 void RemapperTest::balancesWheelTaps()
 {
     auto profile = emptyProfile();
-    profile.layers[0][wheelUp] = {{}, {KEY_LEFTCTRL, KEY_E}};
-    profile.layers[0][wheelDown] = {{}, {KEY_LEFTCTRL, KEY_F}};
-    profile.layers[0][wheelClick] = {{}, {KEY_LEFTCTRL, KEY_E}};
+    profile.devices[0].layers[0][wheelUp] = {{}, {KEY_LEFTCTRL, KEY_E}};
+    profile.devices[0].layers[0][wheelDown] = {{}, {KEY_LEFTCTRL, KEY_F}};
+    profile.devices[0].layers[0][wheelClick] = {{}, {KEY_LEFTCTRL, KEY_E}};
     QVERIFY(m_remapper.activate(profile));
 
     QCOMPARE(m_remapper.consume({wheelUp, Press}).output,
@@ -392,7 +395,7 @@ void RemapperTest::balancesWheelTaps()
 void RemapperTest::resetsOwnershipInReverseFirstDownOrder()
 {
     auto profile = layeredProfile();
-    profile.layers[0][second] = {{}, {KEY_LEFTCTRL, KEY_G}};
+    profile.devices[0].layers[0][second] = {{}, {KEY_LEFTCTRL, KEY_G}};
     QVERIFY(m_remapper.activate(profile));
 
     QCOMPARE(m_remapper.consume({second, Press}).output,
@@ -416,6 +419,44 @@ void RemapperTest::resetsOwnershipInReverseFirstDownOrder()
              (OutputBatch{{KEY_LEFTCTRL, Down}, {KEY_E, Down}}));
     QCOMPARE(m_remapper.consume({first, Release}).output,
              (OutputBatch{{KEY_E, Up}, {KEY_LEFTCTRL, Up}}));
+}
+
+void RemapperTest::remapsGenericDeviceEntryButtonsImpulsesAndUnboundControls()
+{
+    DeviceEntry mouse =
+        makeBlankDeviceEntry(QStringLiteral("dev:0003:1532:0085:ba111a401087"),
+                             QString(genericSpecId), QStringLiteral("Razer Basilisk V2"));
+    const QString sideBtn = QStringLiteral("ev:mouse:key:275");
+    const QString wheelUpGen = QStringLiteral("ev:mouse:rel_pos:8");
+    const QString unboundBtn = QStringLiteral("ev:mouse:key:276");
+    mouse.layers[0].insert(sideBtn, {QStringLiteral("Interrupt"), {KEY_LEFTCTRL, KEY_1}});
+    mouse.layers[0].insert(wheelUpGen, {QStringLiteral("Next"), {KEY_TAB}});
+
+    QVERIFY(m_remapper.activate(mouse));
+    QVERIFY(m_remapper.isActive());
+
+    const auto pressed = m_remapper.consume({sideBtn, Press});
+    QVERIFY(pressed.valid);
+    QCOMPARE(pressed.output, (OutputBatch{{KEY_LEFTCTRL, Down}, {KEY_1, Down}}));
+    QCOMPARE(m_remapper.heldControls(), QStringList{sideBtn});
+
+    const auto impulse = m_remapper.consume({wheelUpGen, Press});
+    QVERIFY(impulse.valid);
+    QCOMPARE(impulse.output, (OutputBatch{{KEY_TAB, Down}, {KEY_TAB, Up}}));
+    QCOMPARE(m_remapper.heldControls(), QStringList{sideBtn});
+
+    const auto unbound = m_remapper.consume({unboundBtn, Press});
+    QVERIFY(unbound.valid);
+    QVERIFY(unbound.blank);
+    QVERIFY(unbound.output.isEmpty());
+    QVERIFY(m_remapper.consume({unboundBtn, Release}).valid);
+
+    QVERIFY(!m_remapper.consume({QStringLiteral("key01"), Press}).valid);
+    QVERIFY(!m_remapper.consume({QStringLiteral("ev:mouse:key:0"), Press}).valid);
+
+    const auto released = m_remapper.consume({sideBtn, Release});
+    QVERIFY(released.valid);
+    QCOMPARE(released.output, (OutputBatch{{KEY_1, Up}, {KEY_LEFTCTRL, Up}}));
 }
 
 QTEST_GUILESS_MAIN(RemapperTest)

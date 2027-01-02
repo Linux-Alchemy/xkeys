@@ -11,7 +11,7 @@ class QLocalSocket;
 namespace xkeys::ipc
 {
 
-inline constexpr qint64 maxFrameBytes = 65536;
+inline constexpr qint64 maxFrameBytes = 1024 * 1024;
 inline constexpr int timeoutMs = 3000;
 inline constexpr qsizetype maxDiscoveredDevices = 64;
 
@@ -88,6 +88,7 @@ QJsonObject resolutionToJson(const Resolution &resolution);
 std::optional<Resolution> resolutionFromJson(const QJsonObject &object);
 QJsonObject metadataToJson(const Profile &profile);
 bool validMetadata(const QJsonObject &object);
+std::optional<QList<DeviceEntry>> createDevicesFromJson(const QJsonValue &value);
 QString transportName(DeviceTransport transport);
 QString deviceClassName(DeviceClass deviceClass);
 QString accessStateName(AccessState access);

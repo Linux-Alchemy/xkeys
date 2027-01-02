@@ -53,6 +53,20 @@ QJsonObject saveProfileReply(ProfileStore &store, const QString &id, Profile pro
     return successReply(id, profileData(profile));
 }
 
+QJsonObject createProfileReply(ProfileStore &store, const QString &id, const QJsonObject &args)
+{
+    const QString name = args.value(QStringLiteral("name")).toString();
+    const ProfileId profileId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    if (args.contains(QStringLiteral("devices"))) {
+        const auto devices = createDevicesFromJson(args.value(QStringLiteral("devices")));
+        if (!devices) {
+            return errorReply(id, QStringLiteral("Invalid profile devices."));
+        }
+        return saveProfileReply(store, id, makeBlankProfile(profileId, name, *devices), 0);
+    }
+    return saveProfileReply(store, id, makeBlankProfile(profileId, name), 0);
+}
+
 QJsonObject renameProfileReply(ProfileStore &store, const QString &id, const ProfileId &profileId,
                                const QString &name, Revision expected)
 {
@@ -87,7 +101,7 @@ QJsonObject DemoSession::handle(const QLocalSocket &peer, const Request &request
     case Operation::Devices: {
         const QList<DiscoveredDevice> demoDevices{
             DiscoveredDevice{
-                QStringLiteral("demo:razer-tartarus-v2"),
+                defaultDeviceId(),
                 defaultDeviceId(),
                 tartarusV2Spec().name,
                 0x1532,
@@ -156,9 +170,7 @@ QJsonObject DemoSession::mutate(const Request &request)
 
     switch (request.operation) {
     case Operation::CreateProfile:
-        return saveProfileReply(
-            m_store, id, makeBlankProfile(QUuid::createUuid().toString(QUuid::WithoutBraces), name),
-            0);
+        return createProfileReply(m_store, id, args);
     case Operation::SaveProfile: {
         auto profile = profileFromJson(args.value(QStringLiteral("profile")).toObject());
         if (!profile) {
@@ -236,7 +248,13 @@ QJsonObject DemoSession::useProfile(const Request &request)
         return errorReply(request.id,
                           QStringLiteral("The saved profile changed. Reload it and try again."));
     }
-    const auto activated = m_remapper.activate(saved);
+    const DeviceEntry *tartarus = saved.findSpec(defaultDeviceId());
+    if (!tartarus) {
+        return errorReply(
+            request.id,
+            QStringLiteral("Demo activation for non-Tartarus devices is not yet available."));
+    }
+    const auto activated = m_remapper.activate(*tartarus);
     if (!activated) {
         return errorReply(request.id, activated.error().message);
     }
@@ -330,6 +348,7 @@ void LiveSession::shutdown()
     m_activeProfile.reset();
     m_activeIntent = Mode::Inactive;
     m_suspended = false;
+    m_editNeedsTartarus = false;
     m_owner = nullptr;
     m_state = {};
 }
@@ -389,6 +408,7 @@ void LiveSession::disconnect(const QLocalSocket &peer)
         if (m_port) {
             m_port->release();
         }
+        m_editNeedsTartarus = false;
         m_state = {};
         emitStateChanged();
     } else if (m_state.mode == Mode::Test) {
@@ -461,8 +481,15 @@ Result<void> LiveSession::activate(const ProfileId &profileId, Revision expected
             QStringLiteral("The saved profile changed. Reload it and try again."));
     }
 
+    const DeviceEntry *tartarus = saved.findSpec(defaultDeviceId());
+    if (!tartarus) {
+        return Result<void>::failure(
+            ErrorCode::Invalid,
+            QStringLiteral("Live activation for non-Tartarus devices is not yet available."));
+    }
+
     Remapper candidate;
-    const auto valid = candidate.activate(saved);
+    const auto valid = candidate.activate(*tartarus);
     if (!valid) {
         return valid;
     }
@@ -488,6 +515,7 @@ Result<void> LiveSession::activate(const ProfileId &profileId, Revision expected
     m_activeProfile = saved;
     m_activeIntent = Mode::Active;
     m_suspended = false;
+    m_editNeedsTartarus = false;
     m_owner = nullptr;
     m_state = {};
     m_state.mode = Mode::Active;
@@ -518,8 +546,15 @@ Result<void> LiveSession::enterTest(const ProfileId &profileId, Revision expecte
             QStringLiteral("The saved profile changed. Reload it and try again."));
     }
 
+    const DeviceEntry *tartarus = saved.findSpec(defaultDeviceId());
+    if (!tartarus) {
+        return Result<void>::failure(
+            ErrorCode::Invalid,
+            QStringLiteral("Physical Test for non-Tartarus devices is not yet available."));
+    }
+
     Remapper candidate;
-    const auto valid = candidate.activate(saved);
+    const auto valid = candidate.activate(*tartarus);
     if (!valid) {
         return valid;
     }
@@ -540,6 +575,7 @@ Result<void> LiveSession::enterTest(const ProfileId &profileId, Revision expecte
     m_activeProfile = saved;
     m_activeIntent = Mode::Test;
     m_suspended = false;
+    m_editNeedsTartarus = false;
     m_state = {};
     m_state.mode = Mode::Test;
     m_state.activeId = saved.id;
@@ -578,8 +614,21 @@ Result<void> LiveSession::resumeTest()
         m_output->close();
     }
 
+    const DeviceEntry *tartarus = m_activeProfile->findSpec(defaultDeviceId());
+    if (!tartarus) {
+        m_port->release();
+        m_activeProfile.reset();
+        m_activeIntent = Mode::Inactive;
+        m_suspended = false;
+        m_state = {};
+        emitStateChanged();
+        return Result<void>::failure(
+            ErrorCode::Invalid,
+            QStringLiteral("Physical Test for non-Tartarus devices is not yet available."));
+    }
+
     Remapper fresh;
-    const auto activated = fresh.activate(*m_activeProfile);
+    const auto activated = fresh.activate(*tartarus);
     if (!activated) {
         m_port->release();
         m_activeProfile.reset();
@@ -629,7 +678,7 @@ bool LiveSession::needsReconnectPolling() const
     if (m_state.mode == Mode::Fault && m_activeProfile.has_value()) {
         return true;
     }
-    return m_state.mode == Mode::Edit && !m_port->isAcquired();
+    return m_state.mode == Mode::Edit && m_editNeedsTartarus && !m_port->isAcquired();
 }
 
 Result<void> LiveSession::recover()
@@ -641,7 +690,7 @@ Result<void> LiveSession::recover()
         return Result<void>::success();
     }
     if (m_state.mode == Mode::Edit) {
-        if (m_port->isAcquired()) {
+        if (!m_editNeedsTartarus || m_port->isAcquired()) {
             return Result<void>::success();
         }
         const auto acquired = m_port->acquire();
@@ -676,8 +725,16 @@ Result<void> LiveSession::recover()
         return Result<void>::failure(padReady.error().code, padReady.error().message);
     }
 
+    const DeviceEntry *tartarus = m_activeProfile->findSpec(defaultDeviceId());
+    if (!tartarus) {
+        m_port->release();
+        return Result<void>::failure(
+            ErrorCode::Invalid,
+            QStringLiteral("Live activation for non-Tartarus devices is not yet available."));
+    }
+
     Remapper fresh;
-    const auto activated = fresh.activate(*m_activeProfile);
+    const auto activated = fresh.activate(*tartarus);
     if (!activated) {
         m_port->release();
         return activated;
@@ -760,8 +817,9 @@ QJsonObject LiveSession::editProfile(const Request &request)
 
     // Verify neutral pad state or acquire the pad before draining/closing virtual output so
     // any fallible Conflict rejection (held key or competing grab) leaves prior state untouched.
+    const bool hasTartarus = saved.findSpec(defaultDeviceId()) != nullptr;
     QString editReason;
-    if (m_port) {
+    if (hasTartarus && m_port) {
         const bool wasAcquired = m_port->isAcquired();
         const auto padReady = ensurePadNeutralOrAcquire(
             QStringLiteral("Release all Tartarus controls before entering Edit mode."));
@@ -775,17 +833,24 @@ QJsonObject LiveSession::editProfile(const Request &request)
                 QStringLiteral("Bind by feel unavailable (%1). Click controls on the map to edit.")
                     .arg(padReady.error().message);
         }
+    } else if (!hasTartarus) {
+        editReason = QStringLiteral(
+            "Editing profile. Bind by feel is currently available for Razer Tartarus V2.");
     }
 
     releaseOwnedOutput();
     if (m_output) {
         m_output->close();
     }
+    if (!hasTartarus && m_port && m_port->isAcquired()) {
+        m_port->release();
+    }
 
     m_remapper = {};
     m_activeProfile.reset();
     m_activeIntent = Mode::Inactive;
     m_suspended = false;
+    m_editNeedsTartarus = hasTartarus;
     m_state = {};
     m_state.mode = Mode::Edit;
     m_state.editProfileId = saved.id;
@@ -805,9 +870,7 @@ QJsonObject LiveSession::mutate(const Request &request)
 
     switch (request.operation) {
     case Operation::CreateProfile:
-        return saveProfileReply(
-            m_store, id, makeBlankProfile(QUuid::createUuid().toString(QUuid::WithoutBraces), name),
-            0);
+        return createProfileReply(m_store, id, args);
     case Operation::SaveProfile: {
         auto profile = profileFromJson(args.value(QStringLiteral("profile")).toObject());
         if (!profile) {
@@ -816,7 +879,38 @@ QJsonObject LiveSession::mutate(const Request &request)
         if (m_state.mode != Mode::Edit || m_state.editProfileId != profile.value().id) {
             return errorReply(id, QStringLiteral("Edit this profile before saving bindings."));
         }
-        return saveProfileReply(m_store, id, std::move(profile.value()), expected);
+        const bool needsTartarus = profile.value().findSpec(defaultDeviceId()) != nullptr;
+        const QJsonObject reply =
+            saveProfileReply(m_store, id, std::move(profile.value()), expected);
+        if (!reply.value(QStringLiteral("ok")).toBool()) {
+            return reply;
+        }
+        if (m_editNeedsTartarus && !needsTartarus) {
+            m_editNeedsTartarus = false;
+            if (m_port) {
+                m_port->release();
+            }
+            m_state.reason = QStringLiteral(
+                "Editing profile. Bind by feel is currently available for Razer Tartarus V2.");
+        } else if (!m_editNeedsTartarus && needsTartarus) {
+            m_editNeedsTartarus = true;
+            if (m_suspended) {
+                m_state.reason = QStringLiteral("Suspended. Waiting for resume.");
+            } else if (m_port) {
+                const auto padReady = ensurePadNeutralOrAcquire(
+                    QStringLiteral("Release all Tartarus controls before entering Edit mode."));
+                if (padReady) {
+                    m_state.reason = QStringLiteral(
+                        "Bind by feel ready. Press a Tartarus control or click the map to select "
+                        "it.");
+                } else {
+                    m_state.reason = QStringLiteral("Bind by feel unavailable (%1). Click controls "
+                                                    "on the map to edit.")
+                                         .arg(padReady.error().message);
+                }
+            }
+        }
+        return reply;
     }
     case Operation::RenameProfile:
         return renameProfileReply(m_store, id, profileId, name, expected);
@@ -834,6 +928,7 @@ QJsonObject LiveSession::mutate(const Request &request)
             if (m_port) {
                 m_port->release();
             }
+            m_editNeedsTartarus = false;
             m_state = {};
         }
         m_state.output.clear();
@@ -1128,6 +1223,9 @@ void LiveSession::onPrepareForSleep(bool sleeping)
             emitStateChanged();
             return;
         case Mode::Edit:
+            if (!m_editNeedsTartarus) {
+                return;
+            }
             if (m_port) {
                 m_port->release();
             }
@@ -1156,7 +1254,7 @@ void LiveSession::onPrepareForSleep(bool sleeping)
     if (m_state.mode == Mode::Inactive) {
         return;
     }
-    if (m_state.mode == Mode::Fault || m_state.mode == Mode::Edit) {
+    if (m_state.mode == Mode::Fault || (m_state.mode == Mode::Edit && m_editNeedsTartarus)) {
         const QString previousReason = m_state.reason;
         const auto recovered = recover();
         if (!recovered && wasSuspended && m_state.reason == previousReason) {
@@ -1360,8 +1458,11 @@ void ServiceServer::consume(QLocalSocket &socket)
             request.operation != Operation::LoadProfile) {
             const Snapshot after = m_session->snapshot();
             if (before != after && reply.value(QStringLiteral("ok")).toBool()) {
+                const bool replyCarriesState = reply.value(QStringLiteral("data"))
+                                                   .toObject()
+                                                   .contains(QStringLiteral("state"));
                 broadcast(ServerEvent{EventKind::StateChanged, after, std::nullopt, {}, {}},
-                          &socket);
+                          replyCarriesState ? &socket : nullptr);
             }
         }
     }

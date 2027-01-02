@@ -120,10 +120,12 @@ bool RecordingSession::busy() const
 
 bool RecordingSession::validDraft(const std::optional<Profile> &profile) const
 {
-    if (m_state != State::Draft || !validTarget() || !profile || m_draftCodes.isEmpty() ||
-        m_target->layer < 1 || m_target->layer > 2 ||
-        !profile->layers.at(static_cast<std::size_t>(m_target->layer - 1))
-             .contains(m_target->control)) {
+    if (m_state != State::Draft || !validTarget() || !profile || m_draftCodes.isEmpty()) {
+        return false;
+    }
+    const auto *device = profile->findDevice(m_target->deviceId);
+    if (!device || m_target->layer < 1 || m_target->layer > 2 ||
+        !validControlForDevice(*device, m_target->control)) {
         return false;
     }
     return static_cast<bool>(validateBinding({m_draftActionLabel.trimmed(), m_draftCodes}));
@@ -259,7 +261,8 @@ void RecordingSession::selectTarget(bool isLayerControl)
             QStringLiteral("Choose your recording device, then click Start recording."));
 }
 
-void RecordingSession::startRecording(const Profile &profile, const ControlId &control, int layer,
+void RecordingSession::startRecording(const Profile &profile, const DeviceId &deviceId,
+                                      const ControlId &control, int layer,
                                       const std::optional<QString> &initialActionLabel)
 {
     if (!m_windowActive) {
@@ -283,11 +286,18 @@ void RecordingSession::startRecording(const Profile &profile, const ControlId &c
         return;
     }
 
+    const auto *device = profile.findDevice(deviceId);
+    if (!device || layer < 1 || layer > 2 || !validControlForDevice(*device, control)) {
+        discard(State::Error, QStringLiteral("The recording target is not valid for this device."));
+        return;
+    }
+
     discard(State::Preparing, QStringLiteral("Preparing keyboard. Wait before pressing keys."));
-    m_target = Target{profile.id, profile.revision, control, layer};
+    m_target = Target{profile.id, profile.revision, deviceId, control, layer};
     m_targetProfile = profile;
-    m_draftActionLabel = initialActionLabel.value_or(
-        profile.layers.at(static_cast<std::size_t>(layer - 1)).value(control).label);
+    const QString existingLabel =
+        device->layers.at(static_cast<std::size_t>(layer - 1)).value(control).label;
+    m_draftActionLabel = initialActionLabel.value_or(existingLabel);
     m_layoutKeyboardId.clear();
     m_context->refresh(*keyboard);
 }
@@ -298,7 +308,11 @@ std::optional<Profile> RecordingSession::beginSave(const std::optional<Profile> 
         return std::nullopt;
     }
     auto updated = *profile;
-    updated.layers.at(static_cast<std::size_t>(m_target->layer - 1))
+    auto *device = updated.findDevice(m_target->deviceId);
+    if (!device) {
+        return std::nullopt;
+    }
+    device->layers.at(static_cast<std::size_t>(m_target->layer - 1))
         .insert(m_target->control, {m_draftActionLabel.trimmed(), m_draftCodes});
     setState(State::Saving, QStringLiteral("Saving shortcut."));
     return updated;
@@ -381,9 +395,9 @@ void RecordingSession::finishCapture(const QList<int> &codes)
     }
 
     const auto label = m_context->label(codes);
-    if (codes.isEmpty() || label.isEmpty() || m_target->layer < 1 || m_target->layer > 2 ||
-        !m_targetProfile->layers.at(static_cast<std::size_t>(m_target->layer - 1))
-             .contains(m_target->control) ||
+    const auto *device = m_targetProfile->findDevice(m_target->deviceId);
+    if (codes.isEmpty() || label.isEmpty() || !device || m_target->layer < 1 ||
+        m_target->layer > 2 || !validControlForDevice(*device, m_target->control) ||
         !validateBinding({QString{}, codes})) {
         discard(State::Error,
                 QStringLiteral("The recorded keys could not be mapped to a shortcut."));

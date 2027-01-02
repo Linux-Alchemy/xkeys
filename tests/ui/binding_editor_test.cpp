@@ -176,9 +176,9 @@ class BindingEditorParityTest : public QObject
         ProfileStore store(profilesDir);
         Profile profile = makeBlankProfile(QStringLiteral("11111111-1111-4111-8111-111111111111"),
                                            QStringLiteral("Warcraft"));
-        profile.thumbLayer = true;
-        profile.layers[0][QStringLiteral("key01")] = {QStringLiteral("Old action"),
-                                                      {KEY_LEFTCTRL, KEY_1}};
+        profile.devices[0].thumbLayer = true;
+        profile.devices[0].layers[0][QStringLiteral("key01")] = {QStringLiteral("Old action"),
+                                                                 {KEY_LEFTCTRL, KEY_1}};
         QVERIFY(store.save(profile, 0));
 
         auto portPtr = std::make_unique<FakeEditPort>();

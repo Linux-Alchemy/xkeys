@@ -111,6 +111,11 @@ int main(int argc, char **argv)
     const bool enableRecording = liveMode || parser.isSet(recording);
     xkeys::Controller controller(xkeys::makeCaptureBackend(enableRecording),
                                  xkeys::makeShortcutContext());
+    if (liveMode) {
+        controller.startLive(parser.value(socket), parser.value(profilesDir));
+    } else {
+        controller.startDemo(parser.value(socket), parser.value(profilesDir));
+    }
     QQmlApplicationEngine engine;
     engine.setInitialProperties({{QStringLiteral("controller"), QVariant::fromValue(&controller)},
                                  {QStringLiteral("theme"), QVariant::fromValue(theme.get())}});
@@ -119,10 +124,5 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    if (liveMode) {
-        controller.startLive(parser.value(socket), parser.value(profilesDir));
-    } else {
-        controller.startDemo(parser.value(socket), parser.value(profilesDir));
-    }
     return QCoreApplication::exec();
 }

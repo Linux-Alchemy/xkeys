@@ -349,13 +349,14 @@ Profile createProfile(const QString &profilesDir, const QString &id, const QStri
 {
     ProfileStore store(profilesDir);
     Profile profile = makeBlankProfile(id, name);
-    profile.thumbLayer = true;
-    profile.layers[0][QStringLiteral("key01")] = {QStringLiteral("Primary"), key01Chord};
+    profile.devices[0].thumbLayer = true;
+    profile.devices[0].layers[0][QStringLiteral("key01")] = {QStringLiteral("Primary"), key01Chord};
     if (!key02Chord.isEmpty()) {
-        profile.layers[0][QStringLiteral("key02")] = {QStringLiteral("Secondary"), key02Chord};
+        profile.devices[0].layers[0][QStringLiteral("key02")] = {QStringLiteral("Secondary"),
+                                                                 key02Chord};
     }
-    profile.layers[1][QStringLiteral("key01")] = {QStringLiteral("Layer 2"),
-                                                  {KEY_LEFTSHIFT, KEY_F}};
+    profile.devices[0].layers[1][QStringLiteral("key01")] = {QStringLiteral("Layer 2"),
+                                                             {KEY_LEFTSHIFT, KEY_F}};
     const auto saved = store.save(profile, 0);
     Q_ASSERT(saved);
     profile.revision = saved.value();

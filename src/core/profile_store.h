@@ -8,10 +8,15 @@
 namespace xkeys
 {
 
+DeviceEntry makeBlankDeviceEntry(const DeviceId &deviceId, const DeviceId &specId,
+                                 const QString &displayName);
 Profile makeBlankProfile(const ProfileId &id, const QString &name,
                          const DeviceId &device = defaultDeviceId());
-Result<void> validateProfileIdentity(const DeviceId &device, const ProfileId &id,
-                                     const QString &name, Revision revision);
+Profile makeBlankProfile(const ProfileId &id, const QString &name, QList<DeviceEntry> devices);
+Result<void> validateProfileIdentity(const ProfileId &id, const QString &name, Revision revision);
+Result<void> validateDeviceDescriptor(const DeviceId &deviceId, const DeviceId &specId,
+                                      const QString &displayName, bool thumbLayer = false);
+Result<void> validateDeviceEntry(const DeviceEntry &entry);
 Result<void> validateBinding(const Binding &binding);
 Result<void> validateProfile(const Profile &profile);
 QJsonObject profileToJson(const Profile &profile);
